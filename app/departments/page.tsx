@@ -187,7 +187,7 @@ function DepartmentList() {
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
           {filteredDepartments.map(d => (
             <div key={d.id} className="relative group/card">
-              <DeptCard d={d} quarter={data.quarter} showTree />
+              <DeptCard d={d} quarter={data.quarter} />
               {director && (
                 <div className="absolute bottom-3 right-3 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
                   <HoldToDelete compact label={`Delete ${d.name}`} onConfirm={() => remove(d)} />
@@ -689,7 +689,7 @@ function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: Objecti
         <CodeChip code={objCode} />
         <div className="flex-1 min-w-[220px]">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
-            <button onClick={() => (inspectMode === 'dropdown' ? setOpen(!open) : openPanel(o.id))} title={o.title} className="text-[13.5px] font-bold text-left hover:text-accent-blue cursor-pointer min-w-0 max-w-full break-words">{o.title}</button>
+            <button onClick={() => (inspectMode === 'dropdown' ? setShowOtherDetails(v => !v) : openPanel(o.id))} title={o.title} className="text-[13.5px] font-bold text-left hover:text-accent-blue cursor-pointer min-w-0 max-w-full break-words">{o.title}</button>
             <PriorityPicker objectiveId={o.id} value={prio} canEdit={canPrio} onChanged={p => { setPrio(p); reload(); }} />
             {updateCount > 0 && (
               <button

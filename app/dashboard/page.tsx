@@ -43,7 +43,8 @@ import { projectsService } from '@/services/projects';
 import { usersService } from '@/services/users';
 import { departmentTargetsService, QuarterOverview } from '@/services/departmentTargets';
 import { prioritiesService, PriorityItem } from '@/services/timeline';
-import { canSetPriority } from '@/components/timeline/PriorityChip';
+import { PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
+import { CodeChip } from '@/components/timeline/CodeChip';
 import { Meeting, Project, Task } from '@/types';
 
 // Dashboard Components
@@ -62,7 +63,14 @@ export default function DashboardPage() {
   const myName = userProfile?.name || 'Executive';
   const [expandedPriorityKey, setExpandedPriorityKey] = useState<string | null>(null);
   const [expandedPriorityDetail, setExpandedPriorityDetail] = useState<any | null>(null);
-  const [priorityScope, setPriorityScope] = useState<'mine' | 'team'>('mine');
+  const [priorityScope, setPriorityScope] = useState<'mine' | 'team' | 'objectives'>('mine');
+  const scopeInitRef = React.useRef(false);
+  useEffect(() => {
+    if (isDirector && !scopeInitRef.current) {
+      scopeInitRef.current = true;
+      setPriorityScope('team');
+    }
+  }, [isDirector]);
 
   // State
   const [overview, setOverview] = useState<QuarterOverview | null>(null);
@@ -540,6 +548,69 @@ export default function DashboardPage() {
         );
   }, [ceoPriorities, overview, allFlattenedTasks, isDirector, priorityScope, me, qLower]);
 
+  // All company objectives & sub-objectives across every department (for CEO/Director inspection & priority editing)
+  const allCompanyObjectives = useMemo(() => {
+    const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+    const out: Array<{
+      id: number;
+      departmentId: number;
+      departmentName: string;
+      code: string;
+      title: string;
+      priority: 'P1' | 'P2' | 'P3' | null;
+      ownerName: string;
+      deadline: string | null;
+      status: string;
+      progress: number;
+      updatesCount: number;
+      isSub: boolean;
+      node: any;
+    }> = [];
+
+    const walk = (node: any, deptId: number, deptName: string, isSub: boolean) => {
+      if (!node || !node.id) return;
+      const rawPrio = String(node.priority || '').trim().toUpperCase();
+      const prio = rawPrio === 'P1' || rawPrio === 'P2' || rawPrio === 'P3' ? (rawPrio as 'P1' | 'P2' | 'P3') : null;
+      out.push({
+        id: Number(node.id),
+        departmentId: deptId,
+        departmentName: deptName,
+        code: node.full_code || node.code || '',
+        title: node.title || '',
+        priority: prio,
+        ownerName: node.owner?.name || 'Unassigned',
+        deadline: node.deadline ? String(node.deadline).slice(0, 10) : null,
+        status: node.status || 'not_started',
+        progress: Number(node.progress || 0),
+        updatesCount: Number(node.update_count ?? (node.updates?.length || 0)),
+        isSub,
+        node,
+      });
+      if (Array.isArray(node.children)) {
+        for (const c of node.children) walk(c, deptId, deptName, true);
+      }
+    };
+
+    for (const dept of overview?.departments || []) {
+      for (const obj of dept.objectives_tree || []) {
+        walk(obj, Number(dept.id), dept.name, false);
+      }
+    }
+
+    const filtered = !qLower
+      ? out
+      : out.filter(o =>
+          `${o.priority || ''} ${o.code} ${o.title} ${o.departmentName} ${o.ownerName} ${o.deadline || ''}`.toLowerCase().includes(qLower)
+        );
+
+    return filtered.sort((a, b) => {
+      const ra = a.priority ? PRIO_RANK[a.priority] : 99;
+      const rb = b.priority ? PRIO_RANK[b.priority] : 99;
+      if (ra !== rb) return ra - rb;
+      return 0;
+    });
+  }, [overview, qLower]);
+
   // Map task ID -> CEO-assigned priority label (P1, P2, P3 ONLY) for Plan My Day ordering & warnings
   const priorityTaskRanks = useMemo(() => {
     const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
@@ -752,18 +823,29 @@ export default function DashboardPage() {
         />
       ) : (
         <div className="space-y-5">
-          {/* PRIORITIES (Always visible: own + unassigned P1/P2/P3, or empty message) */}
+          {/* PRIORITIES & ALL OBJECTIVES (CEO defaults to All Team Priorities and can browse All Objectives to set/change priorities) */}
           <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <Flag size={14} className="text-accent-red" />
+                  {priorityScope === 'objectives'
+                    ? <Target size={14} className="text-accent-blue" />
+                    : <Flag size={14} className="text-accent-red" />}
                   <h2 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
-                    Priorities ({prioritiesList.length})
+                    {priorityScope === 'objectives'
+                      ? `All Objectives (${allCompanyObjectives.length})`
+                      : `Priorities (${prioritiesList.length})`}
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
                   {isDirector && (
                     <div className="inline-flex items-center bg-background-primary border border-border-subtle rounded-lg p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setPriorityScope('team')}
+                        className={cn('px-2 py-0.5 rounded-md font-semibold cursor-pointer', priorityScope === 'team' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
+                      >
+                        All Priorities
+                      </button>
                       <button
                         type="button"
                         onClick={() => setPriorityScope('mine')}
@@ -773,34 +855,92 @@ export default function DashboardPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPriorityScope('team')}
-                        className={cn('px-2 py-0.5 rounded-md font-semibold cursor-pointer', priorityScope === 'team' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
+                        onClick={() => setPriorityScope('objectives')}
+                        className={cn('px-2 py-0.5 rounded-md font-semibold cursor-pointer', priorityScope === 'objectives' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
                       >
-                        All Team
+                        All Objectives ({allCompanyObjectives.length})
                       </button>
                     </div>
                   )}
-                  <div className="inline-flex items-center bg-background-primary border border-border-subtle rounded-lg p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setInspectMode('drawer')}
-                      className={cn('px-2 py-0.5 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer', inspectMode === 'drawer' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
-                    >
-                      <PanelRight size={11} /> Drawer
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setInspectMode('dropdown')}
-                      className={cn('px-2 py-0.5 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer', inspectMode === 'dropdown' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
-                    >
-                      <ChevronDown size={11} /> Dropdown
-                    </button>
-                  </div>
+                  {priorityScope !== 'objectives' && (
+                    <div className="inline-flex items-center bg-background-primary border border-border-subtle rounded-lg p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setInspectMode('drawer')}
+                        className={cn('px-2 py-0.5 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer', inspectMode === 'drawer' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
+                      >
+                        <PanelRight size={11} /> Drawer
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setInspectMode('dropdown')}
+                        className={cn('px-2 py-0.5 rounded-md font-semibold inline-flex items-center gap-1 cursor-pointer', inspectMode === 'dropdown' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
+                      >
+                        <ChevronDown size={11} /> Dropdown
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {prioritiesList.length === 0 ? (
-                <div className="text-xs text-text-secondary py-2">There is no priority for you today.</div>
+              {priorityScope === 'objectives' && isDirector ? (
+                allCompanyObjectives.length === 0 ? (
+                  <div className="text-xs text-text-secondary py-2">No objectives found for this quarter.</div>
+                ) : (
+                  <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
+                    {allCompanyObjectives.map(obj => (
+                      <div
+                        key={`all-obj-${obj.id}`}
+                        className="rounded-xl border border-border-subtle bg-background-primary px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover transition-colors"
+                      >
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {isCeo && (
+                            <PriorityPicker
+                              objectiveId={obj.id}
+                              value={obj.priority}
+                              canEdit={isCeo}
+                              onChanged={() => {
+                                loadOverview();
+                                loadCeoPriorities();
+                              }}
+                            />
+                          )}
+                          {obj.code && <CodeChip code={obj.code} size="xs" />}
+                          <button
+                            type="button"
+                            onClick={() => setPanel({ kind: 'objective', id: obj.id })}
+                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            title="Open objective details in department space drawer"
+                          >
+                            <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">
+                              {obj.title}
+                            </div>
+                            <div className="text-[11px] text-text-secondary truncate">
+                              {obj.departmentName} · {obj.ownerName} · {Math.round(obj.progress)}%
+                              {obj.updatesCount > 0 ? ` · ${obj.updatesCount} updates` : ''}
+                            </div>
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0 text-[11px]">
+                          <span className={cn('font-semibold', obj.deadline && obj.deadline <= now && obj.status !== 'done' ? 'text-accent-red' : 'text-text-secondary')}>
+                            {obj.deadline ? formatISTDate(obj.deadline) : 'No deadline'}
+                          </span>
+                          <Link
+                            href={`/departments?id=${obj.departmentId}&objective=${obj.id}`}
+                            className="text-accent-blue hover:underline font-semibold"
+                            title="Open in Departments"
+                          >
+                            Dept →
+                          </Link>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : prioritiesList.length === 0 ? (
+                <div className="text-xs text-text-secondary py-2">
+                  {priorityScope === 'team' ? 'No active priorities across the team yet.' : 'There is no priority for you today.'}
+                </div>
               ) : (
                 <div className="space-y-1.5">
                   {prioritiesList.map(item => {
@@ -811,32 +951,50 @@ export default function DashboardPage() {
                         ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
                         : 'bg-accent-blue/10 text-accent-blue border-accent-blue/25';
                     return (
-                      <div key={item.key} className="rounded-xl border border-border-subtle bg-background-primary overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenPriority(item)}
-                          className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover text-left cursor-pointer transition-colors"
-                        >
+                      <div key={item.key} className="rounded-xl border border-border-subtle bg-background-primary">
+                        <div className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover rounded-xl transition-colors">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <span className={cn('font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md border shrink-0', pCls)}>
-                              {item.pLabel}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[13px] font-bold text-text-primary truncate">{item.title}</div>
+                            {isCeo ? (
+                              <PriorityPicker
+                                objectiveId={item.kind === 'objective' ? item.id : undefined}
+                                taskId={item.kind === 'task' ? item.id : undefined}
+                                value={item.pLabel}
+                                canEdit={isCeo}
+                                onChanged={() => {
+                                  loadCeoPriorities();
+                                  loadOverview();
+                                  loadTasks();
+                                }}
+                              />
+                            ) : (
+                              <span className={cn('font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md border shrink-0', pCls)}>
+                                {item.pLabel}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPriority(item)}
+                              className="min-w-0 flex-1 text-left cursor-pointer"
+                            >
+                              <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">{item.title}</div>
                               <div className="text-[11px] text-text-secondary truncate">
                                 {item.departmentName}
                                 {item.objectiveTitle ? ` · ${item.objectiveTitle}` : ''}
                                 {` · ${item.ownerName}`}
                                 {item.updatesCount > 0 ? ` · ${item.updatesCount} updates` : ''}
                               </div>
-                            </div>
+                            </button>
                           </div>
-                          <div className="text-right shrink-0 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenPriority(item)}
+                            className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
+                          >
                             <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now ? 'text-accent-red' : 'text-text-secondary')}>
                               {item.date ? formatISTDate(item.date) : 'No deadline'}
                             </span>
-                          </div>
-                        </button>
+                          </button>
+                        </div>
 
                       {isExpanded && (
                         <div className="px-4 py-3 border-t border-border-subtle bg-background-secondary/60 space-y-2 text-xs">
