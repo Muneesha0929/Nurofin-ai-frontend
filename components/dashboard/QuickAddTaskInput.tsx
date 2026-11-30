@@ -97,19 +97,23 @@ export function QuickAddTaskInput({
   const [creatingTargetBusy, setCreatingTargetBusy] = useState(false);
   const [creatingTargetErr, setCreatingTargetErr] = useState('');
 
-  // Time slot conflict detection prompt
+  // Time slot conflict detection prompt (used for both task creation & task schedule updates)
   const [conflictPrompt, setConflictPrompt] = useState<{
     cleanTitle: string;
     targetDate: string;
     finalAssigneeId?: number;
     existingTitle: string;
-    conflictingType: 'task' | 'meeting';
+    conflictingType: 'task' | 'meeting' | 'google_event';
     currentSlot: string;
     currentStart: string;
     currentEnd: string;
     nextSlot: string;
     nextStart: string;
     nextEnd: string;
+    pendingUpdate?: {
+      resolved: ResolvedCode;
+      date: string;
+    };
   } | null>(null);
 
   // Active autocomplete trigger popup: null | 'department' | 'project' | 'subtask' | 'assignee'
@@ -342,10 +346,101 @@ export function QuickAddTaskInput({
     return sorted[0]?.teammate || null;
   };
 
-  // Auto-suggest next free hour slot on initial load or changes if selected slot is occupied
+  const computeLocalNextFreeSlot = (fromEndH: number, targetDate?: string, assigneeId?: number, excludeTaskId?: number) => {
+    for (let i = 0; i < 24; i++) {
+      const testStart = (fromEndH + i) % 24;
+      const testEnd = (testStart + 1) % 24;
+      if (testEnd <= testStart) continue;
+      // Ignore excludeTaskId when scanning local tasks
+      const d = (targetDate || deadline || today()).slice(0, 10);
+      const uid = assigneeId || selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+      const tHit = (allTasks || []).some(t => {
+        if (excludeTaskId && Number(t.id) === Number(excludeTaskId)) return false;
+        if (t.status === 'completed' || t.status === 'done') return false;
+        const tA = t.assigned_to_id || t.assignedTo?.id || t.assigneeId;
+        if (uid && tA && String(tA) !== String(uid)) return false;
+        const tD = (t.scheduled_date || t.scheduledDate || t.deadline || t.dueDate || '')?.slice(0, 10);
+        if (tD !== d) return false;
+        const ts = t.scheduled_start_time || t.scheduledStartTime || t.start_time || t.time;
+        if (!ts) return false;
+        const tsh = parseHour(String(ts));
+        const te = t.scheduled_end_time || t.scheduledEndTime || t.end_time;
+        const teh = te ? parseHour(String(te)) : tsh + 1;
+        return testStart < teh && testEnd > tsh;
+      });
+      if (tHit) continue;
+      const occ = checkOccupantSlot(testStart, testEnd, d, uid);
+      if (!occ.occupied) {
+        const ns = `${testStart.toString().padStart(2, '0')}:00`;
+        const ne = `${testEnd.toString().padStart(2, '0')}:00`;
+        return { start: ns, end: ne, slot: `${ns} - ${ne}` };
+      }
+    }
+    return { start: '11:00', end: '12:00', slot: '11:00 - 12:00' };
+  };
+
+  /** Check full backend DB (tasks across all projects, meetings as owner/participant, Google Calendar) + local cache. */
+  const checkSlotWithBackend = async (
+    targetDate: string,
+    startT: string,
+    endT: string,
+    assigneeId?: number,
+    excludeTaskId?: number,
+  ) => {
+    const uid = assigneeId || selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+    const startH = parseHour(startT);
+    const endH = parseHour(endT) || startH + 1;
+
+    if (uid) {
+      try {
+        const av = await usersService.checkAvailability(uid, targetDate, startT, endT, excludeTaskId);
+        if (av.is_busy) {
+          const firstConflict = av.conflicts?.[0];
+          const sameDayAlt = (av.alternative_times || []).find(a => a.date === targetDate && a.start_time && a.end_time)
+            || av.alternative_times?.[0];
+          const fallback = computeLocalNextFreeSlot(endH, targetDate, uid, excludeTaskId);
+          const nextStart = sameDayAlt?.start_time?.slice(0, 5) || fallback.start;
+          const nextEnd = sameDayAlt?.end_time?.slice(0, 5) || fallback.end;
+          return {
+            occupied: true,
+            title: firstConflict?.title || av.reasons?.[0] || 'Busy slot',
+            type: (firstConflict?.type || 'meeting') as 'task' | 'meeting' | 'google_event',
+            nextStart,
+            nextEnd,
+            nextSlot: `${nextStart} - ${nextEnd}`,
+          };
+        }
+      } catch {
+        // Fall through to local check if offline/transient error
+      }
+    }
+
+    const localOcc = checkOccupantSlot(startH, endH, targetDate, uid);
+    if (localOcc.occupied) {
+      const fb = computeLocalNextFreeSlot(endH, targetDate, uid, excludeTaskId);
+      return {
+        occupied: true,
+        title: localOcc.title,
+        type: localOcc.type as 'task' | 'meeting' | 'google_event',
+        nextStart: fb.start,
+        nextEnd: fb.end,
+        nextSlot: fb.slot,
+      };
+    }
+    return { occupied: false as const };
+  };
+
+  // Auto-suggest next free hour slot on initial load or changes if selected slot is occupied (checked against DB too)
   useEffect(() => {
-    if (!allTasks && (!meetings || meetings.length === 0)) return;
-    const curStartH = parseHour(selectedTimeSlot.split(' - ')[0] || '10:00');
+    let alive = true;
+    const targetDate = (deadline || today()).slice(0, 10);
+    const uid = selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+    const [rawS, rawE] = (selectedTimeSlot || '10:00 - 11:00').split(' - ');
+    const curStartH = parseHour(rawS || '10:00');
+    const curEndH = parseHour(rawE || '') || curStartH + 1;
+    const sStr = `${String(curStartH).padStart(2, '0')}:00`;
+    const eStr = `${String(curEndH).padStart(2, '0')}:00`;
+
     if (isSlotOccupied(curStartH)) {
       for (let h = 10; h < 22; h++) {
         if (!isSlotOccupied(h)) {
@@ -356,6 +451,22 @@ export function QuickAddTaskInput({
         }
       }
     }
+
+    if (uid) {
+      const ctrl = new AbortController();
+      usersService.checkAvailability(uid, targetDate, sStr, eStr, undefined, ctrl.signal)
+        .then(av => {
+          if (!alive || !av?.is_busy) return;
+          const sameDayAlt = (av.alternative_times || []).find(a => a.date === targetDate && a.start_time && a.end_time)
+            || av.alternative_times?.[0];
+          if (sameDayAlt?.start_time && sameDayAlt?.end_time) {
+            setSelectedTimeSlot(`${sameDayAlt.start_time.slice(0, 5)} - ${sameDayAlt.end_time.slice(0, 5)}`);
+          }
+        })
+        .catch(() => {});
+      return () => { alive = false; ctrl.abort(); };
+    }
+    return () => { alive = false; };
   }, [allTasks, meetings, currentUserId, currentUserName, selectedAssigneeId, deadline]);
 
   // Selected object lookups
@@ -694,7 +805,7 @@ export function QuickAddTaskInput({
     clearUpdateMode();
   };
 
-  const submitUpdate = async (r: ResolvedCode, cmd: ParsedCommand, reasonOverride?: string) => {
+  const submitUpdate = async (r: ResolvedCode, cmd: ParsedCommand, reasonOverride?: string, forceAllowOverlap = false) => {
     if (cmd.type === 'open') { openItem(r); return; }
     if (cmd.type === 'unknown') { setUpdError(cmd.error || 'Try one of the commands below.'); return; }
     if (cmd.error) { setUpdError(cmd.error); return; }
@@ -703,6 +814,34 @@ export function QuickAddTaskInput({
       const reason = (reasonOverride ?? cmd.reason ?? '').trim();
       if (reason.length < 3) { setNeedReason(true); setReasonText(reason); return; }
       reasonOverride = reason;
+    }
+    if (cmd.type === 'schedule' && !forceAllowOverlap && r.task_id) {
+      const targetDate = (cmd.date || r.scheduled_date || r.deadline || today()).slice(0, 10);
+      const assigneeId = r.owner?.id || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+      setUpdBusy(true);
+      setUpdError('');
+      try {
+        const chk = await checkSlotWithBackend(targetDate, cmd.startTime, cmd.endTime, assigneeId, r.task_id);
+        if (chk.occupied) {
+          setConflictPrompt({
+            cleanTitle: `${r.full_code}: ${r.title}`,
+            targetDate,
+            finalAssigneeId: assigneeId,
+            existingTitle: chk.title,
+            conflictingType: chk.type,
+            currentSlot: `${cmd.startTime} - ${cmd.endTime}`,
+            currentStart: cmd.startTime,
+            currentEnd: cmd.endTime,
+            nextSlot: chk.nextSlot,
+            nextStart: chk.nextStart,
+            nextEnd: chk.nextEnd,
+            pendingUpdate: { resolved: r, date: targetDate },
+          });
+          return;
+        }
+      } finally {
+        setUpdBusy(false);
+      }
     }
     setUpdBusy(true);
     setUpdError('');
@@ -1092,40 +1231,22 @@ export function QuickAddTaskInput({
       finalAssigneeId = currentUserId ? parseInt(currentUserId, 10) : undefined;
     }
 
-    // If no override provided, check if current slot is already occupied by a task or meeting for this user on this date
+    // If no override provided, check the whole database + local cache for conflicts at this user/date/slot
     if (!overrideStart) {
-      const occupant = checkOccupantSlot(startH, endH, targetDate, finalAssigneeId);
-
-      if (occupant.occupied) {
-        // Calculate the next unoccupied time slot
-        let nextStartStr = `${(endH % 24).toString().padStart(2, '0')}:00`;
-        let nextEndStr = `${((endH + 1) % 24).toString().padStart(2, '0')}:00`;
-        let nextSlotStr = `${nextStartStr} - ${nextEndStr}`;
-
-        for (let i = 0; i < 24; i++) {
-          const testStart = (endH + i) % 24;
-          const testEnd = (testStart + 1) % 24;
-          const cand = checkOccupantSlot(testStart, testEnd, targetDate, finalAssigneeId);
-          if (!cand.occupied) {
-            nextStartStr = `${testStart.toString().padStart(2, '0')}:00`;
-            nextEndStr = `${testEnd.toString().padStart(2, '0')}:00`;
-            nextSlotStr = `${nextStartStr} - ${nextEndStr}`;
-            break;
-          }
-        }
-
+      const chk = await checkSlotWithBackend(targetDate, startT, endT, finalAssigneeId);
+      if (chk.occupied) {
         setConflictPrompt({
           cleanTitle,
           targetDate,
           finalAssigneeId,
-          existingTitle: occupant.title,
-          conflictingType: occupant.type,
+          existingTitle: chk.title,
+          conflictingType: chk.type,
           currentSlot,
           currentStart: startT,
           currentEnd: endT,
-          nextSlot: nextSlotStr,
-          nextStart: nextStartStr,
-          nextEnd: nextEndStr,
+          nextSlot: chk.nextSlot,
+          nextStart: chk.nextStart,
+          nextEnd: chk.nextEnd,
         });
         return;
       }
@@ -1683,31 +1804,24 @@ export function QuickAddTaskInput({
                     <button
                       key={slot}
                       type="button"
-                      onClick={() => {
-                        const occupant = checkOccupantSlot(sH, sH + 1);
-                        if (occupant.occupied) {
-                          let nextStartStr = '';
-                          let nextEndStr = '';
-                          for (let h = 9; h < 22; h++) {
-                            if (!isSlotOccupied(h)) {
-                              nextStartStr = `${h.toString().padStart(2, '0')}:00`;
-                              nextEndStr = `${((h + 1) % 24).toString().padStart(2, '0')}:00`;
-                              break;
-                            }
-                          }
-                          const nextSlotStr = nextStartStr ? `${nextStartStr} - ${nextEndStr}` : '11:00 - 12:00';
+                      onClick={async () => {
+                        const [sStr, eStr] = slot.split(' - ');
+                        const targetDate = (deadline || today()).slice(0, 10);
+                        const uid = selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+                        const chk = await checkSlotWithBackend(targetDate, sStr, eStr, uid);
+                        if (chk.occupied) {
                           setConflictPrompt({
                             cleanTitle: text.trim() || 'New Task',
-                            targetDate: (deadline || today()).slice(0, 10),
-                            finalAssigneeId: selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined),
-                            existingTitle: occupant.title,
-                            conflictingType: occupant.type,
+                            targetDate,
+                            finalAssigneeId: uid,
+                            existingTitle: chk.title,
+                            conflictingType: chk.type,
                             currentSlot: slot,
-                            currentStart: `${sH.toString().padStart(2, '0')}:00`,
-                            currentEnd: `${((sH + 1) % 24).toString().padStart(2, '0')}:00`,
-                            nextSlot: nextSlotStr,
-                            nextStart: nextStartStr || '11:00',
-                            nextEnd: nextEndStr || '12:00',
+                            currentStart: sStr,
+                            currentEnd: eStr,
+                            nextSlot: chk.nextSlot,
+                            nextStart: chk.nextStart,
+                            nextEnd: chk.nextEnd,
                           });
                           setShowTimePicker(false);
                           return;
@@ -2260,39 +2374,57 @@ export function QuickAddTaskInput({
 
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const keepSlot = conflictPrompt.currentSlot;
                   const keepStart = conflictPrompt.currentStart;
                   const keepEnd = conflictPrompt.currentEnd;
+                  const pending = conflictPrompt.pendingUpdate;
+                  setConflictPrompt(null);
+                  if (pending) {
+                    await submitUpdate(
+                      pending.resolved,
+                      { type: 'schedule', date: pending.date, startTime: keepStart, endTime: keepEnd, label: `Schedule ${keepStart} – ${keepEnd}` },
+                      undefined,
+                      true,
+                    );
+                    return;
+                  }
                   setSelectedTimeSlot(keepSlot);
                   if (text.trim()) {
                     handleSubmit(keepStart, keepEnd, keepSlot);
-                  } else {
-                    setConflictPrompt(null);
                   }
                 }}
                 className="w-full sm:w-auto px-3.5 py-2 rounded-xl text-xs font-semibold text-text-secondary hover:text-text-primary border border-border-subtle hover:bg-background-primary transition-colors cursor-pointer text-center"
               >
-                Keep at {conflictPrompt.currentSlot}
+                Keep at {conflictPrompt.currentSlot} (Overlap)
               </button>
 
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const chosenNextSlot = conflictPrompt.nextSlot;
                   const chosenNextStart = conflictPrompt.nextStart;
                   const chosenNextEnd = conflictPrompt.nextEnd;
+                  const pending = conflictPrompt.pendingUpdate;
+                  setConflictPrompt(null);
+                  if (pending) {
+                    await submitUpdate(
+                      pending.resolved,
+                      { type: 'schedule', date: pending.date, startTime: chosenNextStart, endTime: chosenNextEnd, label: `Schedule ${chosenNextStart} – ${chosenNextEnd}` },
+                      undefined,
+                      true,
+                    );
+                    return;
+                  }
                   setSelectedTimeSlot(chosenNextSlot);
                   if (text.trim()) {
                     handleSubmit(chosenNextStart, chosenNextEnd, chosenNextSlot);
-                  } else {
-                    setConflictPrompt(null);
                   }
                 }}
                 className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold bg-accent-blue hover:bg-accent-blue-hover text-white transition-all shadow-sm cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <Check size={13} />
-                <span>{text.trim() ? `Add at ${conflictPrompt.nextSlot}` : `Use ${conflictPrompt.nextSlot}`}</span>
+                <span>{conflictPrompt.pendingUpdate ? `Update to ${conflictPrompt.nextSlot}` : (text.trim() ? `Add at ${conflictPrompt.nextSlot}` : `Use ${conflictPrompt.nextSlot}`)}</span>
               </button>
             </div>
           </div>

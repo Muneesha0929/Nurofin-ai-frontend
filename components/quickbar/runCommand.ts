@@ -87,6 +87,30 @@ export async function runCommand(r: ResolvedCode, cmd: ParsedCommand, extra?: { 
       await timelineService.post(isTask ? 'task' : 'objective', (isTask ? taskId : objId)!, { kind: 'handover', text: cmd.text.trim(), person_id: cmd.person.id });
       return { message: `${cmd.person.name} has been asked to look after ${code}` };
     }
+    case 'schedule': {
+      if (!isTask) throw new Error('Time slots can only be set on tasks.');
+      const todayIso = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`;
+      const targetDate = (cmd.date || r.scheduled_date || r.deadline || todayIso).slice(0, 10);
+      const prevDate = r.scheduled_date || '';
+      const prevStart = r.scheduled_start_time || '';
+      const prevEnd = r.scheduled_end_time || '';
+      await workcenterService.updateTask(taskId!, {
+        scheduled_date: targetDate,
+        ...(r.deadline ? {} : { deadline: targetDate }),
+        scheduled_start_time: cmd.startTime,
+        scheduled_end_time: cmd.endTime,
+      });
+      return {
+        message: `${code} scheduled for ${fmtDay(targetDate)} (${cmd.startTime} – ${cmd.endTime})`,
+        undo: async () => {
+          await workcenterService.updateTask(taskId!, {
+            scheduled_date: prevDate,
+            scheduled_start_time: prevStart,
+            scheduled_end_time: prevEnd,
+          });
+        },
+      };
+    }
     default:
       throw new Error(cmd.type === 'unknown' && cmd.error ? cmd.error : 'Nothing to do.');
   }

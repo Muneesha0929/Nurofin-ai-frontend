@@ -30,6 +30,7 @@ import { cn } from '@/utils/cn';
 import { WCTask, workcenterService } from '@/services/workcenter';
 import { issuesService } from '@/services/issues';
 import { meetingsService } from '@/services/meetings';
+import { usersService, UserAvailabilityResponse } from '@/services/users';
 import { Meeting, Project } from '@/types';
 import { today, isoDay } from './Widgets';
 import { TeammateUser } from './QuickAddTaskInput';
@@ -112,6 +113,7 @@ export function MyDayView({
   const [timingDate, setTimingDate] = useState('');
   const [timingStart, setTimingStart] = useState('10:00');
   const [timingEnd, setTimingEnd] = useState('11:00');
+  const [timingDbAvailability, setTimingDbAvailability] = useState<UserAvailabilityResponse | null>(null);
   const [isSavingTiming, setIsSavingTiming] = useState(false);
   const [isMounted, setIsMounted] = useState(false);
 
@@ -120,6 +122,25 @@ export function MyDayView({
   }, []);
 
   const now = today();
+
+  // Check full backend DB availability (all tasks & meetings across the DB) when editing timing
+  useEffect(() => {
+    if (!timingTask || !currentUserId || !timingStart || !timingEnd || timingEnd <= timingStart) {
+      setTimingDbAvailability(null);
+      return;
+    }
+    const targetDate = (timingDate || timingTask.scheduled_date || timingTask.deadline || now).slice(0, 10);
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      usersService.checkAvailability(currentUserId, targetDate, timingStart, timingEnd, timingTask.id > 0 ? timingTask.id : undefined, ctrl.signal)
+        .then(setTimingDbAvailability)
+        .catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [timingTask, timingDate, timingStart, timingEnd, currentUserId, now]);
   const tomorrowDate = (() => {
     const d = new Date();
     d.setDate(d.getDate() + 1);
@@ -358,8 +379,22 @@ export function MyDayView({
     }
     const targetDate = timingDate || (timingTask.scheduled_date || timingTask.deadline || now).slice(0, 10);
     const overlap = getSlotOverlap(newStart, newEnd, timingTask.id, targetDate);
-    if (overlap.hasOverlap && !forceAllowOverlap) {
-      alert(`Cannot schedule: "${overlap.title}" (${overlap.type === 'meeting' ? 'Meeting' : 'Task'}) is already scheduled at this time.`);
+    let effectiveOverlap = overlap;
+    if (!overlap.hasOverlap && currentUserId && !forceAllowOverlap) {
+      try {
+        const av = await usersService.checkAvailability(currentUserId, targetDate, newStart, newEnd, timingTask.id > 0 ? timingTask.id : undefined);
+        if (av.is_busy) {
+          const fc = av.conflicts?.[0];
+          effectiveOverlap = {
+            hasOverlap: true,
+            title: fc?.title || av.reasons?.[0] || 'Busy slot',
+            type: (fc?.type === 'meeting' || fc?.type === 'google_event' ? 'meeting' : 'task') as 'task' | 'meeting',
+          };
+        }
+      } catch { /* ignore */ }
+    }
+    if (effectiveOverlap.hasOverlap && !forceAllowOverlap) {
+      alert(`Cannot schedule: "${effectiveOverlap.title}" (${effectiveOverlap.type === 'meeting' ? 'Meeting' : 'Task'}) is already scheduled at this time.`);
       return;
     }
     const targetTask = timingTask;
@@ -1071,10 +1106,12 @@ export function MyDayView({
                         <button
                           type="button"
                           onClick={() => {
+                            const d = (t.scheduled_date || t.deadline || now).slice(0, 10);
+                            const free = getFreeSlotsToday(t.id, d)[0];
                             setTimingTask(t);
-                            setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
-                            setTimingStart((t.scheduled_start_time || '09:00').slice(0, 5));
-                            setTimingEnd((t.scheduled_end_time || '10:00').slice(0, 5));
+                            setTimingDate(d);
+                            setTimingStart((t.scheduled_start_time || free?.start || '10:00').slice(0, 5));
+                            setTimingEnd((t.scheduled_end_time || free?.end || '11:00').slice(0, 5));
                             setActiveMenuTaskId(null);
                           }}
                           className="w-full text-left px-2.5 py-1.5 text-xs text-text-primary hover:bg-accent-blue/10 hover:text-accent-blue rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
@@ -1195,7 +1232,17 @@ export function MyDayView({
       {/* TASK TIMING MODAL (Supports planned date, presets like 9 to 10, 10 to 11, etc. and custom hours) */}
       {timingTask && isMounted && (() => {
         const effTargetDate = timingDate || (timingTask.scheduled_date || timingTask.deadline || now).slice(0, 10);
-        const overlap = getSlotOverlap(timingStart, timingEnd, timingTask.id, effTargetDate);
+        const localOverlap = getSlotOverlap(timingStart, timingEnd, timingTask.id, effTargetDate);
+        const dbConflict = timingDbAvailability?.is_busy ? timingDbAvailability.conflicts?.[0] : null;
+        const overlap = localOverlap.hasOverlap
+          ? localOverlap
+          : timingDbAvailability?.is_busy
+            ? {
+                hasOverlap: true,
+                title: dbConflict?.title || timingDbAvailability.reasons?.[0] || 'Busy',
+                type: (dbConflict?.type === 'meeting' || dbConflict?.type === 'google_event' ? 'meeting' : 'task') as 'task' | 'meeting',
+              }
+            : localOverlap;
         const freeSlots = getFreeSlotsToday(timingTask.id, effTargetDate);
 
         const modalEl = (

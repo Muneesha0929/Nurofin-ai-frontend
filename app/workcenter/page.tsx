@@ -157,7 +157,8 @@ function timeAgo(iso: string | null): string {
 }
 
 function todayStr(): string {
-  return new Date().toISOString().split('T')[0];
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 // The department prefix is whatever the API says (the department's short code). No special cases here.
@@ -593,6 +594,9 @@ export default function TaskCenterPage() {
     const wanted = (rest.deadline || '').slice(0, 10);
     const deadlineMoved = !!existing && !!wanted && wanted !== existing;
     if (existing) delete rest.deadline;
+    if ((rest.status === 'completed' || rest.status === 'done') && !rest.actual_completion_date && !task.actual_completion_date) {
+      rest.actual_completion_date = todayStr();
+    }
     const updatedTask = await workcenterService.updateTask(task.id, {
       ...rest,
       parent_id: rest.parent_id ? Number(rest.parent_id) : 0,
@@ -763,7 +767,10 @@ export default function TaskCenterPage() {
     }
     const prevById: Record<number, string> = {};
     changing.forEach(id => { prevById[id] = byId.get(id).status; });
-    setTasks(p => patchTasks(p, new Set(changing), () => ({ status: target })));
+    setTasks(p => patchTasks(p, new Set(changing), (t: any) => ({
+      status: target,
+      ...(target === 'completed' ? { progress: 100, actual_completion_date: (t.actual_completion_date || '').slice(0, 10) || todayStr() } : {}),
+    })));
     try {
       if (changing.length === 1) await workcenterService.updateStatus(changing[0], target);
       else await workcenterService.bulkUpdateStatus(changing, target);
@@ -2615,21 +2622,34 @@ export default function TaskCenterPage() {
         setTaskExtendedTime={setTaskExtendedTime}
         onSubmit={async (extendedTime, completionDate) => {
           if (!completingTaskId) return;
-          const extTime = parseFloat(extendedTime);
-          await workcenterService.updateTask(completingTaskId, {
-            status: 'completed',
-            extended_time: isNaN(extTime) ? undefined : extTime,
-            actual_completion_date: completionDate
-          });
           const doneId = completingTaskId;
-          setCompleteTaskOpen(false);
-          setCompletingTaskId(null);
-          await loadData();
-          if (selectedTask && selectedTask.id === doneId) {
-            await handleSelectTask({ id: doneId });
+          const finalDate = completionDate && /^\d{4}-\d{2}-\d{2}/.test(completionDate) ? completionDate.slice(0, 10) : todayStr();
+          const extTime = parseFloat(extendedTime);
+          try {
+            const updated = await workcenterService.updateTask(doneId, {
+              status: 'completed',
+              extended_time: isNaN(extTime) ? undefined : extTime,
+              actual_completion_date: finalDate,
+            });
+            const resolvedDate = ((updated as any)?.actual_completion_date || finalDate).slice(0, 10);
+            setTasks(p => patchTasks(p, new Set([doneId]), () => ({
+              status: 'completed',
+              progress: 100,
+              actual_completion_date: resolvedDate,
+            })));
+            if (selectedTask && selectedTask.id === doneId) {
+              setSelectedTask(prev => prev ? { ...prev, ...(updated || {}), status: 'completed', progress: 100, actual_completion_date: resolvedDate } : prev);
+            }
+            setCompleteTaskOpen(false);
+            setCompletingTaskId(null);
+            loadData();
+            refreshOpenTask([doneId]);
+            const u = statusUndoRef.current;
+            if (u && u.id === doneId) showToast('Marked done', { undo: () => undoStatuses({ [doneId]: u.prev }) });
+          } catch (err: any) {
+            showToast(err?.message || 'Could not mark task complete.', { tone: 'error' });
+            throw err;
           }
-          const u = statusUndoRef.current;
-          if (u && u.id === doneId) showToast('Marked done', { undo: () => undoStatuses({ [doneId]: u.prev }) });
         }}
       />
 
@@ -2793,6 +2813,12 @@ function CompletionDateCell({
 }) {
   const [showHistory, setShowHistory] = useState(false);
   const [saving, setSaving] = useState(false);
+  const rawDate = String(task.actual_completion_date || '').trim();
+  const normalizedDate = /^\d{4}-\d{2}-\d{2}/.test(rawDate) ? rawDate.slice(0, 10) : '';
+  const [localDate, setLocalDate] = useState(normalizedDate);
+  useEffect(() => {
+    setLocalDate(normalizedDate);
+  }, [normalizedDate]);
   const historyList: any[] = task.completion_date_history || [];
 
   return (
@@ -2800,19 +2826,22 @@ function CompletionDateCell({
       <input
         type="date"
         aria-label="Finished on"
-        value={task.actual_completion_date || ''}
+        value={localDate}
         disabled={saving}
         onChange={async e => {
           const val = e.target.value;
+          setLocalDate(val);
           setSaving(true);
           try {
             await workcenterService.updateTask(task.id, { actual_completion_date: val });
             onSaved?.();
+          } catch {
+            setLocalDate(normalizedDate);
           } finally {
             setSaving(false);
           }
         }}
-        className="w-[104px] bg-background-secondary border border-border-subtle rounded px-1.5 py-0.5 text-[10px] font-bold text-text-primary outline-none focus:border-accent-blue cursor-pointer"
+        className="w-[116px] bg-background-secondary border border-border-subtle rounded px-1.5 py-0.5 text-[10px] font-bold text-text-primary outline-none focus:border-accent-blue cursor-pointer"
       />
       {historyList.length > 0 && (
         <button

@@ -43,10 +43,14 @@ export default function GlobalQuickAddBar() {
       const ptTasks = (ptRes.status === 'fulfilled' && ptRes.value) || [];
       
       const map = new Map<number, any>();
-      wcTasks.forEach((t: any) => {
-        if (!t || !t.id) return;
-        map.set(Number(t.id), t);
-      });
+      const addWcTree = (arr: any[]) => {
+        for (const t of arr || []) {
+          if (!t || !t.id) continue;
+          map.set(Number(t.id), t);
+          if (Array.isArray(t.subtasks) && t.subtasks.length > 0) addWcTree(t.subtasks);
+        }
+      };
+      addWcTree(wcTasks);
       ptTasks.forEach((pt: any) => {
         if (!pt || !pt.id) return;
         const idNum = Number(pt.id);

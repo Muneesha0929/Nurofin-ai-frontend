@@ -31,11 +31,57 @@ export interface AvailabilityData {
   count: number;
 }
 
+export interface AvailabilityConflict {
+  type: 'meeting' | 'task' | 'google_event';
+  id: number | string;
+  source: string;
+  title: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface AvailabilityAlternative {
+  date: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface UserAvailabilityResponse {
+  is_busy: boolean;
+  reasons: string[];
+  conflicts: AvailabilityConflict[];
+  status_color: 'red' | 'green';
+  alternative_times: AvailabilityAlternative[];
+}
+
 let _cachedUsers: User[] | null = null;
 let _cachedAt = 0;
 let _inFlight: Promise<User[]> | null = null;
 
 export const usersService = {
+  checkAvailability: async (
+    userId: string | number,
+    date: string,
+    startTime: string,
+    endTime: string,
+    excludeTaskId?: number | null,
+    signal?: AbortSignal,
+  ): Promise<UserAvailabilityResponse> => {
+    const qs = new URLSearchParams({
+      date: date.slice(0, 10),
+      start_time: startTime.slice(0, 5),
+      end_time: endTime.slice(0, 5),
+    });
+    if (excludeTaskId) qs.append('exclude_task_id', String(excludeTaskId));
+    const res = await fetch(`/api/v1/users/${userId}/availability?${qs.toString()}`, {
+      headers: getHeaders(),
+      signal,
+    });
+    if (!res.ok) throw new Error('Failed to check availability');
+    const json = await res.json();
+    return json.data || { is_busy: false, reasons: [], conflicts: [], status_color: 'green', alternative_times: [] };
+  },
+
   getAvailabilityToday: async (): Promise<Record<number, AvailabilityData>> => {
     const res = await fetch('/api/v1/users/availability/today', { headers: getHeaders() });
     if (!res.ok) throw new Error('Failed to fetch availability');

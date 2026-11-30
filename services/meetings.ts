@@ -30,6 +30,7 @@ function mapMeeting(m: any): Meeting {
     title: m.title,
     date: m.date || 'N/A',
     time: m.start_time || '00:00',
+    end_time: m.end_time || undefined,
     duration: m.end_time ? `${m.start_time} - ${m.end_time}` : '1h',
     attendees: m.participants?.map((p: any) => p.user_name).filter(Boolean) || [],
     notes: m.description || '',

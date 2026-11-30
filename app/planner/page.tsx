@@ -2367,6 +2367,8 @@ export default function PlannerPage() {
                     );
                   }
 
+                  const untimedEvents = todaysEvents.filter(e => getEventHour(e) === null);
+
                   return (
                     <motion.div 
                       variants={containerVariants}
@@ -2374,6 +2376,20 @@ export default function PlannerPage() {
                       animate="show"
                       className="space-y-5"
                     >
+                          {untimedEvents.length > 0 && (
+                            <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                                  <Clock className="w-3.5 h-3.5" />
+                                  Flexible / No Fixed Time Slot ({untimedEvents.length})
+                                </span>
+                                <span className="text-[10px] text-text-secondary">Drag onto any time slot below</span>
+                              </div>
+                              <div className="space-y-2">
+                                {untimedEvents.map((evt, idx) => renderEventCard(evt, idx))}
+                              </div>
+                            </div>
+                          )}
                           {dailyHours.map((hourNum) => {
                             const hourEvents = todaysEvents.filter(e => {
                               const startH = getEventHour(e);
@@ -2714,10 +2730,25 @@ export default function PlannerPage() {
                               <button 
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  const targetDate = task.scheduledDate || formatDateStr(new Date());
+                                  const dayEvts = getEventsForDate(targetDate);
+                                  let pickStart = task.scheduledStartTime;
+                                  let pickEnd = task.scheduledEndTime;
+                                  if (!pickStart) {
+                                    const freeHr = dailyHours.find(hr => !dayEvts.some(ev => {
+                                      const sh = getEventHour(ev);
+                                      const eh = getEventEndHour(ev);
+                                      if (sh === null) return false;
+                                      return eh !== null && eh > sh ? ((hr as number) >= sh && (hr as number) < eh) : sh === hr;
+                                    }));
+                                    const chosenHr = typeof freeHr === 'number' ? freeHr : 10;
+                                    pickStart = `${String(chosenHr).padStart(2, '0')}:00`;
+                                    pickEnd = `${String(Math.min(chosenHr + 1, 23)).padStart(2, '0')}:00`;
+                                  }
                                   setSelectedTaskId(task.id);
-                                  setTaskScheduleDate(task.scheduledDate || formatDateStr(new Date()));
-                                  setTaskScheduleStartTime(task.scheduledStartTime || '09:00');
-                                  setTaskScheduleEndTime(task.scheduledEndTime || '10:00');
+                                  setTaskScheduleDate(targetDate);
+                                  setTaskScheduleStartTime(pickStart);
+                                  setTaskScheduleEndTime(pickEnd || '11:00');
                                   setScheduleTaskOpen(true);
                                 }}
                                 className="px-2.5 py-1 bg-background-secondary hover:bg-surface-hover border border-border-subtle/50 text-[9px] font-bold rounded text-accent-purple hover:text-accent-purple/80 transition-all flex items-center gap-1 select-none"

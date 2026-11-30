@@ -36,6 +36,10 @@ export interface ResolvedCode {
   deadline?: string | null;
   original_deadline?: string | null;
   priority?: Priority | null;
+  owner?: { id: number; name: string } | null;
+  scheduled_date?: string | null;
+  scheduled_start_time?: string | null;
+  scheduled_end_time?: string | null;
   department: { id: number; name: string; short_code: string };
   objective_id?: number | null;
   task_id?: number | null;

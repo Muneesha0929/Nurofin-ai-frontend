@@ -23,6 +23,7 @@ import { cn } from '@/utils/cn';
 import { WCTask, workcenterService } from '@/services/workcenter';
 import { issuesService } from '@/services/issues';
 import { departmentTargetsService } from '@/services/departmentTargets';
+import { usersService, UserAvailabilityResponse } from '@/services/users';
 import type { PriorityItem } from '@/services/timeline';
 import { useStore } from '@/lib/store';
 import { canSetPriority } from '@/components/timeline/PriorityChip';
@@ -196,8 +197,9 @@ export function PlanMyDayModal({
   const [schedulingTask, setSchedulingTask] = useState<WCTask | null>(null);
   const [schedulingObjective, setSchedulingObjective] = useState<PriorityItem | null>(null);
   const [slotDate, setSlotDate] = useState(now);
-  const [slotStart, setSlotStart] = useState('09:00');
-  const [slotEnd, setSlotEnd] = useState('10:00');
+  const [slotStart, setSlotStart] = useState('10:00');
+  const [slotEnd, setSlotEnd] = useState('11:00');
+  const [slotDbAvailability, setSlotDbAvailability] = useState<UserAvailabilityResponse | null>(null);
   const [p1Warning, setP1Warning] = useState<string | null>(null);
   const [pendingDoTodayTask, setPendingDoTodayTask] = useState<WCTask | null>(null);
   const [confirmCloseWarning, setConfirmCloseWarning] = useState(false);
@@ -452,6 +454,23 @@ export function PlanMyDayModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [myPlanningPool, todayTasks, todayMeetings, schedulingTask, slotDate, now, completedLocally, scheduledLocally]
   );
+
+  useEffect(() => {
+    if (!isOpen || (!schedulingTask && !schedulingObjective) || !currentUserId || !slotStart || !slotEnd || slotEnd <= slotStart) {
+      setSlotDbAvailability(null);
+      return;
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => {
+      usersService.checkAvailability(currentUserId, slotDate || now, slotStart, slotEnd, schedulingTask?.id && schedulingTask.id > 0 ? schedulingTask.id : undefined, ctrl.signal)
+        .then(setSlotDbAvailability)
+        .catch(() => {});
+    }, 150);
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [isOpen, schedulingTask, schedulingObjective, currentUserId, slotDate, slotStart, slotEnd, now]);
 
   if (!isOpen) return null;
 
@@ -709,9 +728,19 @@ export function PlanMyDayModal({
   };
 
   const activePickerId = schedulingTask ? schedulingTask.id : schedulingObjective ? -schedulingObjective.objective_id : undefined;
-  const currentOverlap = (schedulingTask || schedulingObjective)
+  const localOverlap = (schedulingTask || schedulingObjective)
     ? checkOverlap(slotStart, slotEnd, schedulingTask?.id, slotDate)
     : { conflict: false, title: '', kind: 'task' as const };
+  const dbConflictFirst = slotDbAvailability?.is_busy ? slotDbAvailability.conflicts?.[0] : null;
+  const currentOverlap = localOverlap.conflict
+    ? localOverlap
+    : (schedulingTask || schedulingObjective) && slotDbAvailability?.is_busy
+      ? {
+          conflict: true,
+          title: dbConflictFirst?.title || slotDbAvailability.reasons?.[0] || 'Busy slot',
+          kind: (dbConflictFirst?.type === 'meeting' || dbConflictFirst?.type === 'google_event' ? 'meeting' : 'task') as 'task' | 'meeting',
+        }
+      : localOverlap;
 
   const plannedTodayCount = myPlanningPool.filter(t => {
     const eff = effectiveScheduleOf(t, scheduledLocally);

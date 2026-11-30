@@ -71,6 +71,7 @@ export type ParsedCommand =
   | (Base & { type: 'note'; text: string })
   | (Base & { type: 'ask'; person: Person | null; ambiguous?: Person[]; text: string })
   | (Base & { type: 'priority'; priority: Priority | null })
+  | (Base & { type: 'schedule'; date: string | null; startTime: string; endTime: string })
   | (Base & { type: 'unknown'; text: string });
 
 export interface ParseOpts {
@@ -189,6 +190,46 @@ const fmtShort = (iso: string) => {
   return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 };
 
+function parseSingleTime(raw: string): string | null {
+  const m = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/i.exec(raw.trim());
+  if (!m) return null;
+  let h = +m[1];
+  const min = m[2] ? +m[2] : 0;
+  const ap = m[3]?.toLowerCase();
+  if (min > 59) return null;
+  if (ap === 'pm' && h < 12) h += 12;
+  else if (ap === 'am' && h === 12) h = 0;
+  else if (!ap && h > 23) return null;
+  if (ap && (h < 0 || h > 23)) return null;
+  return `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+}
+
+function addOneHourHHMM(hhmm: string): string {
+  const [h, m] = hhmm.split(':').map(Number);
+  return `${String(Math.min(h + 1, 23)).padStart(2, '0')}:${String(m || 0).padStart(2, '0')}`;
+}
+
+function parseTimeRange(s: string): { startTime: string; endTime: string } | null {
+  const clean = s.trim();
+  const rangeMatch = /^(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*(?:-|–|to)\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i.exec(clean);
+  if (rangeMatch) {
+    const startTime = parseSingleTime(rangeMatch[1]);
+    const endTime = parseSingleTime(rangeMatch[2]);
+    if (startTime && endTime && endTime > startTime) return { startTime, endTime };
+    return null;
+  }
+  const singleMatch = /^(?:at\s+)?(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)$/i.exec(clean);
+  if (singleMatch) {
+    // Only treat bare numbers like "10" with ":" or "am/pm" as a time so "60%" or stray integers aren't misread
+    if (!/[:]|am|pm/i.test(singleMatch[1])) return null;
+    const startTime = parseSingleTime(singleMatch[1]);
+    if (!startTime) return null;
+    const endTime = addOneHourHHMM(startTime);
+    return endTime > startTime ? { startTime, endTime } : null;
+  }
+  return null;
+}
+
 /** Parse what comes after the code. */
 export function parseCommand(restIn: string, opts: ParseOpts): ParsedCommand {
   const rest = restIn.trim();
@@ -250,6 +291,30 @@ export function parseCommand(restIn: string, opts: ParseOpts): ParsedCommand {
     return { type: 'ask', person: r.person, text: r.text, label: `Ask ${r.person.name} to look after it` };
   }
 
+  // schedule time slot: "10:00-11:00", "10am to 11am", "at 10am", "today 10:00-11:00", "schedule 11:00"
+  const schedBody = rest.replace(/^(?:schedule|slot|time)\s*:?\s*/i, '');
+  let schedDate: string | null = null;
+  let schedTail = schedBody;
+  const leadingDate = parseDateAtStart(schedBody, now);
+  if (leadingDate) {
+    schedDate = leadingDate.date;
+    schedTail = schedBody.slice(leadingDate.used).trim();
+  }
+  const parsedRange = schedTail ? parseTimeRange(schedTail) : null;
+  if (parsedRange) {
+    if (opts.kind !== 'task') {
+      return { type: 'unknown', text: rest, label: '', error: 'Time slots apply to tasks, not objectives.' };
+    }
+    const dayLabel = schedDate ? `${fmtShort(schedDate)} ` : '';
+    return {
+      type: 'schedule',
+      date: schedDate,
+      startTime: parsedRange.startTime,
+      endTime: parsedRange.endTime,
+      label: `Schedule ${dayLabel}${parsedRange.startTime} – ${parsedRange.endTime}`,
+    };
+  }
+
   // move deadline: "+15d reason", "→ 10 Dec reason", "to 10 dec because x", "by friday x"
   const body = rest.replace(/^(?:move|extend|push|postpone|shift)\s+/i, '');
   if ((m = /^\+\s*(\d+)\s*(d|days?|w|wks?|weeks?|m|mo|months?)(?=\s|$)\s*(.*)$/i.exec(body))) {
@@ -292,7 +357,10 @@ export function hintsFor(kind: ItemKind, canPrioritise: boolean): Hint[] {
     { key: 'done', text: 'done', type: 'status', insert: 'done' },
     { key: 'start', text: 'start', type: 'status', insert: 'start' },
   ];
-  if (kind === 'task') h.push({ key: 'blocked', text: 'blocked', type: 'status', insert: 'blocked' });
+  if (kind === 'task') {
+    h.push({ key: 'blocked', text: 'blocked', type: 'status', insert: 'blocked' });
+    h.push({ key: 'slot', text: '10:00-11:00', type: 'schedule', insert: '10:00-11:00' });
+  }
   h.push(
     { key: 'pct', text: '60%', type: 'progress', insert: '' },
     { key: 'plus', text: '+15d why', type: 'move', insert: '+15d ' },
