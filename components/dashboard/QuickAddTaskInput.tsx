@@ -530,11 +530,11 @@ export function QuickAddTaskInput({
     const words = textBeforeCursor.split(/\s+/);
     const currentWord = words[words.length - 1] || '';
 
-    // Update mode (text starts with a code like PROD-1.2): the ##/#/~ pickers stay out of the way.
-    // Only "ask @Name" still gets the teammate list.
+    // Update mode (text starts with a code like PROD-1.2): the ##/#/~ pickers stay out of the way,
+    // while @ mentions work anywhere in the line so users can tag teammates cleanly.
     if (!explorerInUse && parseCodePrefix(val, knownDeptCodes)) {
       const at = currentWord.lastIndexOf('@');
-      if (at !== -1 && /(^|\s)(ask|handover)\s/i.test(textBeforeCursor)) {
+      if (at !== -1) {
         setActiveTrigger('assignee');
         setTriggerQuery(currentWord.slice(at + 1));
         setHighlightedIndex(0);
@@ -1022,21 +1022,35 @@ export function QuickAddTaskInput({
       }
     }
 
-    // 3. Detect typed assignee tag @TeammateName if not explicitly set
+    // 3. Detect typed assignee tag @TeammateName (including full names) if not explicitly set
     if (!finalAssigneeId) {
-      const atMatch = text.match(/@([^\s~#!]+)/);
-      if (atMatch) {
-        const aQuery = atMatch[1].toLowerCase().trim();
-        const found = effectiveTeammates.find(u => 
-          u.name.toLowerCase() === aQuery || 
-          u.name.toLowerCase().replace(/\s+/g, '') === aQuery ||
-          u.name.toLowerCase().startsWith(aQuery)
-        );
-        if (found) finalAssigneeId = Number(found.id);
+      const lowerText = text.toLowerCase();
+      const sortedTeammates = [...effectiveTeammates].sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0));
+      const fullMatched = sortedTeammates.find(u => u.name && lowerText.includes(`@${u.name.toLowerCase()}`));
+      if (fullMatched) {
+        finalAssigneeId = Number(fullMatched.id);
+      } else {
+        const atMatch = text.match(/@([^\s~#!]+)/);
+        if (atMatch) {
+          const aQuery = atMatch[1].toLowerCase().trim();
+          const found = effectiveTeammates.find(u =>
+            u.name.toLowerCase() === aQuery ||
+            u.name.toLowerCase().replace(/\s+/g, '') === aQuery ||
+            u.name.toLowerCase().startsWith(aQuery)
+          );
+          if (found) finalAssigneeId = Number(found.id);
+        }
       }
     }
 
-    let cleanTitle = text
+    let strippedMentionsText = text;
+    for (const u of [...effectiveTeammates].sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))) {
+      if (!u.name) continue;
+      const esc = u.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      strippedMentionsText = strippedMentionsText.replace(new RegExp(`@${esc}(?=\\s|$)`, 'gi'), '');
+    }
+
+    let cleanTitle = strippedMentionsText
       .replace(/##\S+/g, '')
       .replace(/#"[^"]+"/g, '')
       .replace(/#\S+/g, '')
@@ -1046,6 +1060,7 @@ export function QuickAddTaskInput({
       .replace(/@\S+/g, '')
       .replace(/^!\s*/, '')
       .replace(/\s+!\s*/g, ' ')
+      .replace(/\s{2,}/g, ' ')
       .trim();
 
     if (!cleanTitle) {

@@ -94,7 +94,7 @@ export function ObjectivesBoard({ selectedProjectId = '' }: { selectedProjectId?
       n.tasks.some(t => t.project_id === activeProjId);
     const keep = (n: ObjectiveNode): boolean =>
       matchesProj(n) &&
-      (!mine || n.owner?.id === showing.me || n.tasks.some(t => t.assignee?.id === showing.me) || n.children.some(keep)) &&
+      (!mine || !n.owner || n.owner?.id === showing.me || n.tasks.some(t => t.assignee?.id === showing.me) || n.children.some(keep)) &&
       (!term || deptCodeMatch !== '' || n.title.toLowerCase().includes(term) || n.children.some(c => c.title.toLowerCase().includes(term)) || n.tasks.some(t => t.title.toLowerCase().includes(term) || (t.description || '').toLowerCase().includes(term)));
     return showing.departments
       .filter(d => (dept === 'all' || d.id === dept) && (!deptCodeMatch || (d.short_code || '').toLowerCase().includes(deptCodeMatch) || d.name.toLowerCase().includes(deptCodeMatch)))
@@ -590,7 +590,7 @@ function ObjectiveBlock({ o, n, d, me, onlyMine, activeProjId, projects, people,
 
       {/* codes are stored; they stay the same even when "Only mine", a project filter or Priority first changes the order */}
       {o.children.map((c, j) => {
-        const matchesMine = !onlyMine || c.owner?.id === me || c.tasks.some(t => t.assignee?.id === me);
+        const matchesMine = !onlyMine || !c.owner || c.owner?.id === me || c.tasks.some(t => t.assignee?.id === me);
         const matchesProj = !activeProjId || c.project_id === activeProjId || c.tasks.some(t => t.project_id === activeProjId);
         return matchesMine && matchesProj
           ? <TaskRow key={c.id} c={c} code={codeOf(c, prefix, `${n}.${j + 1}`)} d={d} me={me} defaultExpanded={!!activeProjId} focusId={focusId} projects={projects} people={people} open={open} onOpenTask={onOpenTask} canPrio={canPrio} reload={reload} />

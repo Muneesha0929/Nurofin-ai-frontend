@@ -22,7 +22,9 @@ import {
 } from '@/components/ui/dialog';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
+import { PriorityBadge, PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
+import type { Priority } from '@/services/timeline';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import { 
   Plus, 
@@ -51,8 +53,9 @@ const taskSchema = z.object({
   title: z.string().min(3, 'Title must be at least 3 characters long'),
   description: z.string().optional(),
   status: z.enum(['todo', 'in_progress', 'review', 'done', 'completed', 'blocked'] as const),
-  priority: z.enum(['low', 'medium', 'high', 'critical'] as const),
-  dueDate: z.string().min(1, 'Due date is required'),
+  priority: z.string().optional(),
+  ceoPriority: z.enum(['', 'P1', 'P2', 'P3']).optional(),
+  dueDate: z.string().optional(),
   assigneeId: z.string().optional(),
   projectId: z.string().optional(),
 });
@@ -68,6 +71,8 @@ export default function TaskCenterPage() {
   const [isIssue, setIsIssue] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [completeTaskOpen, setCompleteTaskOpen] = useState(false);
   const [taskExtendedTime, setTaskExtendedTime] = useState('');
@@ -77,6 +82,7 @@ export default function TaskCenterPage() {
     register,
     handleSubmit,
     setValue,
+    watch,
     reset,
     formState: { errors },
   } = useForm<TaskFormValues>({
@@ -194,6 +200,7 @@ export default function TaskCenterPage() {
   // Create task modal
   const handleOpenCreate = () => {
     setEditMode(false);
+    setSaveError(null);
     setIsIssue(false);
     setTargetObjectiveId('');
     setPrevTargetObjectiveId('');
@@ -202,6 +209,7 @@ export default function TaskCenterPage() {
       description: '',
       status: 'todo',
       priority: 'medium',
+      ceoPriority: '',
       dueDate: new Date().toISOString().split('T')[0],
     });
     setModalOpen(true);
@@ -210,6 +218,7 @@ export default function TaskCenterPage() {
   // Edit task modal
   const handleOpenEdit = (task: Task) => {
     setEditMode(true);
+    setSaveError(null);
     setSelectedTask(task);
     setIsIssue(Boolean(task.title?.startsWith('[Issue]') || (task as any).source === 'issue' || (task as any).is_issue));
     setTargetObjectiveId('');
@@ -220,13 +229,18 @@ export default function TaskCenterPage() {
         setPrevTargetObjectiveId(id);
       }).catch(() => {});
     }
+    const normStatusVal = (['todo', 'in_progress', 'review', 'done', 'completed', 'blocked'].includes(String(task.status || ''))
+      ? task.status
+      : 'todo') as TaskFormValues['status'];
+    const normCeoPrio = String(task.ceo_priority || '').trim().toUpperCase();
     reset({
       title: task.title,
       description: task.description,
-      status: task.status,
-      priority: task.priority,
-      dueDate: task.dueDate,
-      assigneeId: (task as any).assigneeId || '',
+      status: normStatusVal,
+      priority: task.priority || 'medium',
+      ceoPriority: (normCeoPrio === 'P1' || normCeoPrio === 'P2' || normCeoPrio === 'P3' ? normCeoPrio : '') as any,
+      dueDate: task.dueDate ? String(task.dueDate).slice(0, 10) : '',
+      assigneeId: (task as any).assigneeId || task.assignedTo?.id || '',
       projectId: task.projectId || '',
     });
     setModalOpen(true);
@@ -235,6 +249,8 @@ export default function TaskCenterPage() {
 
   // Handle Form Submission
   const onSubmit = async (data: TaskFormValues) => {
+    setSaving(true);
+    setSaveError(null);
     try {
       const selectedProj = availableProjects.find(p => p.id === data.projectId);
       const projectName = selectedProj ? selectedProj.name : undefined;
@@ -254,10 +270,17 @@ export default function TaskCenterPage() {
         avatar: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150'
       };
 
+      const { ceoPriority, ...restData } = data;
+      const normStatusOut = data.status === 'done' ? 'completed' : data.status;
+      const normPriorityOut = (['low', 'medium', 'high', 'critical'].includes(String(data.priority || '').toLowerCase())
+        ? String(data.priority).toLowerCase()
+        : 'medium') as TaskPriority;
       const payload = {
-        ...data,
+        ...restData,
         title: finalTitle,
-        priority: isIssueMode ? 'high' : data.priority,
+        status: normStatusOut as TaskStatus,
+        priority: isIssueMode ? 'high' : normPriorityOut,
+        ...(canSetPriority(userProfile) ? { ceo_priority: ceoPriority ? (ceoPriority as Priority) : null } : {}),
         projectName,
         assignedTo,
         assigneeId: finalAssigneeId ? String(finalAssigneeId) : undefined,
@@ -269,6 +292,7 @@ export default function TaskCenterPage() {
       if (editMode && selectedTask) {
         const updated = await tasksService.updateTask(selectedTask.id, payload as any);
         updateTask(selectedTask.id, updated);
+        setSelectedTask(prev => (prev && prev.id === selectedTask.id ? { ...prev, ...updated } : prev));
         savedTaskId = selectedTask.id;
       } else {
         const created = await tasksService.createTask(payload as any);
@@ -281,7 +305,7 @@ export default function TaskCenterPage() {
             await issuesService.createIssue({
               title: cleanTitle,
               description: data.description || `Reported from Task Center: ${cleanTitle}`,
-              priority: (data.priority as any) || 'high',
+              priority: normPriorityOut || 'high',
               category: 'Bug',
               deadline: data.dueDate || undefined,
               project_id: data.projectId ? parseInt(data.projectId) : undefined,
@@ -302,9 +326,16 @@ export default function TaskCenterPage() {
         });
       }
 
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
       setModalOpen(false);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setSaveError(err?.message || 'Failed to save task changes.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -426,9 +457,7 @@ export default function TaskCenterPage() {
                         })()}
 
                         <div className="flex items-center justify-between pt-1 border-t border-border-subtle/50 text-[10px]">
-                          <span className={cn("px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase", getPriorityColor(task.priority))}>
-                            {task.priority}
-                          </span>
+                          <PriorityBadge p={task.ceo_priority} />
                           <span className="text-text-muted flex items-center gap-1">
                             <Calendar className="w-3 h-3" /> {task.dueDate}
                           </span>
@@ -534,9 +563,7 @@ export default function TaskCenterPage() {
                       {task.projectName || availableProjects.find(p => p.id === task.projectId)?.name || 'General'}
                     </TableCell>
                     <TableCell>
-                      <span className={cn("px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase", getPriorityColor(task.priority))}>
-                        {task.priority}
-                      </span>
+                      <PriorityBadge p={task.ceo_priority} />
                     </TableCell>
                     <TableCell className="text-2xs text-text-secondary">{task.dueDate}</TableCell>
                     <TableCell>
@@ -559,9 +586,16 @@ export default function TaskCenterPage() {
             <DialogHeader>
               <DialogTitle>{selectedTask.title}</DialogTitle>
               <DialogDescription className="flex flex-wrap items-center gap-2 mt-1.5 font-sans">
-                <span className={cn("px-2 py-0.5 rounded border text-[9px] font-bold uppercase", getPriorityColor(selectedTask.priority))}>
-                  {selectedTask.priority} Priority
-                </span>
+                {(canSetPriority(userProfile) || selectedTask.ceo_priority) && (
+                  <PriorityPicker
+                    taskId={Number(selectedTask.id)}
+                    value={selectedTask.ceo_priority ?? null}
+                    canEdit={canSetPriority(userProfile)}
+                    onChanged={() => {
+                      tasksService.getTasks().then(setTasks).catch(() => {});
+                    }}
+                  />
+                )}
                 <span className="text-2xs bg-surface-card px-2 py-0.5 rounded border border-border-subtle">
                   {getStatusLabel(selectedTask.status)}
                 </span>
@@ -587,7 +621,7 @@ export default function TaskCenterPage() {
               <div className="space-y-1.5">
                 <span className="text-2xs text-text-secondary font-bold uppercase tracking-wider block">Description</span>
                 <p className="text-text-primary leading-relaxed bg-background-primary p-3 rounded border border-border-subtle/50">
-                  {selectedTask.description || 'No description provided.'}
+                  {selectedTask.description ? <MentionContent text={selectedTask.description} /> : 'No description provided.'}
                 </p>
               </div>
 
@@ -704,10 +738,11 @@ export default function TaskCenterPage() {
 
             <div className="space-y-1.5">
               <label className="text-2xs font-bold text-text-secondary uppercase">Description</label>
-              <Textarea
-                placeholder="Detail task scope and clear milestones..."
+              <MentionTextarea
+                value={watch('description') || ''}
+                onChange={(val) => setValue('description', val)}
+                placeholder="Detail task scope and clear milestones... Type @ to tag teammates"
                 rows={3}
-                {...register('description')}
               />
             </div>
 
@@ -739,18 +774,21 @@ export default function TaskCenterPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-2xs font-bold text-text-secondary uppercase">Priority</label>
-                <select
-                  className="w-full h-10 bg-background-secondary border border-border-subtle rounded-md px-3 text-sm text-text-primary outline-none"
-                  {...register('priority')}
-                >
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                </select>
-              </div>
+            <div className={canSetPriority(userProfile) ? 'grid grid-cols-2 gap-4' : 'grid grid-cols-1 gap-4'}>
+              {canSetPriority(userProfile) && (
+                <div className="space-y-1.5">
+                  <label className="text-2xs font-bold text-text-secondary uppercase">Priority (CEO Only)</label>
+                  <select
+                    className="w-full h-10 bg-background-secondary border border-border-subtle rounded-md px-3 text-sm text-text-primary outline-none"
+                    {...register('ceoPriority')}
+                  >
+                    <option value="">None (Normal)</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                    <option value="P3">P3</option>
+                  </select>
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="text-2xs font-bold text-text-secondary uppercase">Due Date</label>
@@ -802,6 +840,12 @@ export default function TaskCenterPage() {
               </label>
             </div>
 
+            {saveError && (
+              <div className="rounded-md border border-accent-red/30 bg-accent-red/10 px-3 py-2 text-2xs font-medium text-accent-red">
+                {saveError}
+              </div>
+            )}
+
             <DialogFooter className="pt-2">
               <button
                 type="button"
@@ -812,8 +856,10 @@ export default function TaskCenterPage() {
               </button>
               <button
                 type="submit"
-                className="px-3 py-1.5 bg-accent-blue hover:bg-accent-blue-hover text-white text-2xs font-semibold rounded shadow transition-all"
+                disabled={saving}
+                className="px-3 py-1.5 bg-accent-blue hover:bg-accent-blue-hover text-white text-2xs font-semibold rounded shadow transition-all disabled:opacity-50 flex items-center gap-1"
               >
+                {saving && <Loader2 className="w-3 h-3 animate-spin" />}
                 {editMode ? 'Save Changes' : 'Create Task'}
               </button>
             </DialogFooter>

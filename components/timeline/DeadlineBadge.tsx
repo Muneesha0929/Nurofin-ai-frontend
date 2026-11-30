@@ -9,6 +9,7 @@ import { cn } from '@/utils/cn';
 import { TimelineEntity, fmtDay, isoDay, timelineService } from '@/services/timeline';
 import { TimelineList } from './TimelineList';
 import { ExtendDeadlineDialog } from './ExtendDeadlineDialog';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 
 interface Person { id: number; name: string }
 let peopleCache: Person[] | null = null;
@@ -59,10 +60,18 @@ export function UpdateComposer({ entity, id, onPosted, autoFocus }: { entity: Ti
           {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
       )}
-      <div className="flex gap-1.5">
-        <input autoFocus={autoFocus} value={text} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') post(); }}
-          placeholder={mode === 'update' ? 'What happened? (the date stays the same)' : 'What should they do? (optional)'}
-          className="flex-1 min-w-0 rounded-lg border border-border-subtle bg-[var(--bg-primary)] px-2.5 py-1.5 text-[12.5px] text-text-primary outline-none focus:border-accent-blue" />
+      <div className="flex gap-1.5 items-center">
+        <div className="flex-1 min-w-0">
+          <MentionTextarea
+            singleLine
+            autoFocus={autoFocus}
+            value={text}
+            onChange={setText}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); post(); } }}
+            placeholder={mode === 'update' ? 'What happened? Type @ to tag' : 'What should they do? Type @ to tag'}
+            className="rounded-lg border border-border-subtle bg-[var(--bg-primary)] px-2.5 py-1.5 text-[12.5px] text-text-primary outline-none focus:border-accent-blue"
+          />
+        </div>
         <button onClick={post} disabled={saving || (mode === 'update' && !text.trim())}
           className="rounded-lg bg-accent-blue text-white px-3 text-[12.5px] font-semibold disabled:opacity-50">{saving ? '…' : 'Post'}</button>
       </div>

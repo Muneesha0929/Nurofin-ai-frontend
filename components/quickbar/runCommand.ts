@@ -53,7 +53,15 @@ export async function runCommand(r: ResolvedCode, cmd: ParsedCommand, extra?: { 
       return { message: `${code} progress is ${cmd.value}%`, undo: async () => { await departmentTargetsService.updateObjective(objId!, { progress: prev }); } };
     }
     case 'priority': {
-      if (!isObj) throw new Error('Priorities apply to objectives, not tasks.');
+      if (isTask) {
+        const prev = r.priority ?? null;
+        await prioritiesService.setTask(taskId!, cmd.priority);
+        return {
+          message: cmd.priority ? `${code} is now ${cmd.priority}` : `Priority removed from ${code}`,
+          undo: async () => { await prioritiesService.setTask(taskId!, prev); },
+        };
+      }
+      if (!isObj) throw new Error('Priorities apply to objectives and tasks.');
       const prev = r.priority ?? null;
       await prioritiesService.set(objId!, cmd.priority);
       return {

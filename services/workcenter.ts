@@ -47,6 +47,8 @@ export interface WCTask {
   description: string | null;
   status: string;
   priority: string;
+  ceo_priority?: 'P1' | 'P2' | 'P3' | null;
+  ceo_priority_set_at?: string | null;
   deadline: string | null;
   /** Full code of the linked objective task, e.g. PROD-1.2.3 (absent when not linked). */
   full_code?: string | null;
@@ -223,6 +225,7 @@ export interface CreateTaskPayload {
   title: string;
   description?: string;
   priority?: string;
+  ceo_priority?: 'P1' | 'P2' | 'P3' | '' | null;
   project_id?: number;
   quarter_id?: number;
   assigned_to_id?: number;
@@ -241,6 +244,7 @@ export interface UpdateTaskPayload {
   description?: string;
   status?: string;
   priority?: string;
+  ceo_priority?: 'P1' | 'P2' | 'P3' | '' | null;
   deadline?: string;
   start_date?: string;
   estimated_hours?: number;
@@ -300,6 +304,7 @@ export const workcenterService = {
     const qs = new URLSearchParams();
     Object.entries(payload).forEach(([k, v]) => {
       if (v !== undefined && v !== null) qs.append(k, String(v));
+      else if (k === 'ceo_priority' && v === null) qs.append(k, '');
     });
     return api<WCTask>(`${BASE}/${taskId}?${qs.toString()}`, { method: 'PUT' });
   },

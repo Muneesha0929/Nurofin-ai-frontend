@@ -14,6 +14,9 @@ import { workcenterService, WCTask } from '@/services/workcenter';
 import { useStore } from '@/lib/store';
 import { CodeChip } from '@/components/timeline/CodeChip';
 import { DeadlineBadge } from '@/components/timeline/DeadlineBadge';
+import { PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
+import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
+import type { Priority } from '@/services/timeline';
 import { StatusSelect, TASK_STATUS_OPTIONS } from '@/components/targets/ui';
 import { fetchNextCode } from '@/components/targets/TaskObjectiveLink';
 
@@ -409,11 +412,11 @@ export function ObjectiveTasks({
             />
           </div>
           <div className="grid grid-cols-1 md:grid-cols-[1fr_150px_140px] gap-1.5">
-            <input
+            <MentionTextarea
+              singleLine
               value={description}
-              onChange={e => setDescription(e.target.value)}
-              maxLength={2000}
-              placeholder="Description / notes (optional)"
+              onChange={setDescription}
+              placeholder="Description / notes (optional) — Type @ to tag teammates"
               aria-label="Task description"
               className="rounded-md border border-border-subtle bg-background-primary px-2.5 py-1.5 text-[12px] text-text-primary outline-none focus:border-accent-blue"
             />
@@ -501,7 +504,7 @@ function TaskRowNode({
   const [editDesc, setEditDesc] = useState(task.description || '');
   const [editWho, setEditWho] = useState<number | ''>(task.assignee?.id ?? '');
   const [editDeadline, setEditDeadline] = useState(task.deadline ? task.deadline.slice(0, 10) : '');
-  const [editPriority, setEditPriority] = useState(task.priority || 'medium');
+  const [editCeoPriority, setEditCeoPriority] = useState<Priority | ''>((task.ceo_priority as Priority) || '');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [addingSub, setAddingSub] = useState(false);
@@ -675,11 +678,14 @@ function TaskRowNode({
         description: editDesc.trim(),
         assigned_to_id: editWho === '' ? 0 : Number(editWho),
         ...(!currentDl && editDeadline ? { deadline: editDeadline } : {}),
-        priority: editPriority,
+        ...(canSetPriority(userProfile) ? { ceo_priority: (editCeoPriority || null) as any } : {}),
       });
       setEditingTask(false);
       onChanged();
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('task:created'));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
     } catch (e: any) {
       onError(e.message || 'Could not update task.');
     } finally {
@@ -851,6 +857,14 @@ function TaskRowNode({
               changes={task.deadline_changes} done={task.done} canEdit={canMoveDeadline}
               title={`${code} ${cleanTitle}`} onChanged={() => { onChanged(); }}
             />
+            {(canSetPriority(userProfile) || task.ceo_priority) && (
+              <PriorityPicker
+                taskId={task.id}
+                value={(task.ceo_priority as Priority) ?? null}
+                canEdit={canSetPriority(userProfile)}
+                onChanged={() => { onChanged(); }}
+              />
+            )}
             <select
               aria-label="Task progress percentage"
               value={Math.round((task.done ? 100 : (task.progress ?? 0)) / 10) * 10}
@@ -876,7 +890,7 @@ function TaskRowNode({
                 setEditDesc(task.description || '');
                 setEditWho(task.assignee?.id ?? '');
                 setEditDeadline(task.deadline ? task.deadline.slice(0, 10) : '');
-                setEditPriority(task.priority || 'medium');
+                setEditCeoPriority((task.ceo_priority as Priority) || '');
                 setEditingTask(!editingTask);
               }}
               title={`Edit ${code}`}
@@ -956,14 +970,14 @@ function TaskRowNode({
               placeholder="Task title..."
               className="w-full rounded-lg border border-border-subtle bg-background-primary px-2.5 py-1.5 text-[12.5px] text-text-primary outline-none focus:border-accent-blue"
             />
-            <textarea
+            <MentionTextarea
               value={editDesc}
-              onChange={e => setEditDesc(e.target.value)}
+              onChange={setEditDesc}
               rows={2}
-              placeholder="Task description..."
+              placeholder="Task description... Type @ to tag teammates"
               className="w-full rounded-lg border border-border-subtle bg-background-primary px-2.5 py-1.5 text-[12px] text-text-primary outline-none focus:border-accent-blue"
             />
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className={canSetPriority(userProfile) ? 'grid grid-cols-1 sm:grid-cols-3 gap-2' : 'grid grid-cols-1 sm:grid-cols-2 gap-2'}>
               <select
                 value={editWho}
                 onChange={e => setEditWho(e.target.value ? Number(e.target.value) : '')}
@@ -980,16 +994,18 @@ function TaskRowNode({
                 onChange={e => setEditDeadline(e.target.value)}
                 className="rounded-lg border border-border-subtle bg-background-primary px-2 py-1.5 text-[11.5px] text-text-primary disabled:opacity-60"
               />
-              <select
-                value={editPriority}
-                onChange={e => setEditPriority(e.target.value)}
-                className="rounded-lg border border-border-subtle bg-background-primary px-2 py-1.5 text-[11.5px] text-text-primary"
-              >
-                <option value="critical">Critical (P1)</option>
-                <option value="high">High (P1/P2)</option>
-                <option value="medium">Medium (P2)</option>
-                <option value="low">Low (P3)</option>
-              </select>
+              {canSetPriority(userProfile) && (
+                <select
+                  value={editCeoPriority}
+                  onChange={e => setEditCeoPriority(e.target.value as Priority | '')}
+                  className="rounded-lg border border-border-subtle bg-background-primary px-2 py-1.5 text-[11.5px] text-text-primary"
+                >
+                  <option value="">No Priority (Normal)</option>
+                  <option value="P1">P1 (CEO Priority)</option>
+                  <option value="P2">P2 (CEO Priority)</option>
+                  <option value="P3">P3 (CEO Priority)</option>
+                </select>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -1029,7 +1045,7 @@ function TaskRowNode({
               </div>
               {task.description ? (
                 <div className="text-[12px] text-text-primary whitespace-pre-wrap leading-relaxed bg-background-primary/70 rounded-lg px-2.5 py-2 border border-border-subtle/50">
-                  {task.description}
+                  <MentionContent text={task.description} />
                 </div>
               ) : !hasDetails ? (
                 <div className="text-[11px] text-text-secondary italic">No description or follow-ups yet.</div>
@@ -1061,12 +1077,15 @@ function TaskRowNode({
 
               {/* Quick post follow-up */}
               <form onSubmit={postFollowup} className="flex items-center gap-1.5 pt-1">
-                <input
-                  value={followupText}
-                  onChange={e => setFollowupText(e.target.value)}
-                  placeholder={`Post a follow-up on ${code}…`}
-                  className="flex-1 rounded-md border border-border-subtle bg-background-primary px-2.5 py-1 text-[11.5px] text-text-primary outline-none focus:border-accent-blue"
-                />
+                <div className="flex-1 min-w-0">
+                  <MentionTextarea
+                    singleLine
+                    value={followupText}
+                    onChange={setFollowupText}
+                    placeholder={`Post a follow-up on ${code}… Type @ to tag teammates`}
+                    className="rounded-md border border-border-subtle bg-background-primary px-2.5 py-1 text-[11.5px] text-text-primary outline-none focus:border-accent-blue"
+                  />
+                </div>
                 <button
                   type="submit"
                   disabled={postingFollowup || !followupText.trim()}
@@ -1094,10 +1113,11 @@ function TaskRowNode({
               />
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-[1fr_130px_130px] gap-1.5">
-              <input
+              <MentionTextarea
+                singleLine
                 value={subDesc}
-                onChange={e => setSubDesc(e.target.value)}
-                placeholder="Description (optional)"
+                onChange={setSubDesc}
+                placeholder="Description (optional) — Type @ to tag teammates"
                 className="rounded-md border border-border-subtle bg-background-primary px-2 py-1 text-[11.5px] text-text-primary outline-none focus:border-accent-blue"
               />
               <select
@@ -1254,7 +1274,7 @@ function FollowupCard({ f, onToggle, isReply }: { f: LinkedTaskFollowup; onToggl
           <span>{f.is_followup_completed ? 'Completed' : 'Pending'}</span>
         </button>
       </div>
-      <div className="text-[11.5px] text-text-primary whitespace-pre-wrap leading-relaxed">{f.content}</div>
+      <div className="text-[11.5px] text-text-primary whitespace-pre-wrap leading-relaxed"><MentionContent text={f.content} /></div>
       {f.replies && f.replies.length > 0 && (
         <div className="space-y-1 pt-1">
           {f.replies.map(r => <FollowupCard key={r.id} f={r} onToggle={onToggle} isReply />)}

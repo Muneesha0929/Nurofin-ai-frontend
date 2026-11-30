@@ -1,5 +1,6 @@
 'use client';
 import { CompleteTaskModal } from '@/components/CompleteTaskModal';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 
 import React, { useState, useEffect } from 'react';
 import { useStore } from '@/lib/store';
@@ -891,7 +892,7 @@ export default function ProjectsPage() {
                       </div>
                       <div className="space-y-1">
                         <label className="text-[10px] font-bold text-text-secondary uppercase">Description</label>
-                        <textarea placeholder="Detail task scope..." value={quickTaskDescription} onChange={(e) => setQuickTaskDescription(e.target.value)} rows={2} className="w-full bg-background-secondary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue transition-colors" />
+                        <MentionTextarea placeholder="Detail task scope... Type @ to tag teammates" value={quickTaskDescription} onChange={setQuickTaskDescription} rows={2} className="w-full bg-background-secondary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue transition-colors" />
                       </div>
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
@@ -1146,7 +1147,7 @@ export default function ProjectsPage() {
                     <DialogHeader><DialogTitle className="text-sm font-extrabold">Edit Task</DialogTitle></DialogHeader>
                     <div className="space-y-3 pt-2 text-xs">
                       <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Title</label><input type="text" value={editForm.title} onChange={e => setEditForm({...editForm, title: e.target.value})} className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" /></div>
-                      <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Description</label><textarea value={editForm.description} onChange={e => setEditForm({...editForm, description: e.target.value})} rows={2} className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Description</label><MentionTextarea value={editForm.description} onChange={val => setEditForm({...editForm, description: val})} rows={2} placeholder="Description... Type @ to tag teammates" className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" /></div>
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Priority</label><select value={editForm.priority} onChange={e => setEditForm({...editForm, priority: e.target.value})} className="w-full h-8 bg-background-primary border border-border-subtle rounded px-2 text-xs text-text-primary outline-none focus:border-accent-blue cursor-pointer font-medium"><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="critical">Critical</option></select></div>
                         <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Status</label><select value={editForm.status} onChange={e => setEditForm({...editForm, status: e.target.value})} className="w-full h-8 bg-background-primary border border-border-subtle rounded px-2 text-xs text-text-primary outline-none focus:border-accent-blue cursor-pointer font-medium"><option value="in_progress">In Progress</option><option value="completed">Done</option><option value="blocked">On Hold</option></select></div>
@@ -1171,7 +1172,7 @@ export default function ProjectsPage() {
                     <DialogHeader><DialogTitle className="text-sm font-extrabold">Add New Subtask</DialogTitle></DialogHeader>
                     <div className="space-y-3 pt-2 text-xs">
                       <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Title *</label><input type="text" value={subtaskTitle} onChange={e => setSubtaskTitle(e.target.value)} className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" placeholder="Subtask title..." required /></div>
-                      <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Description</label><textarea value={subtaskDescription} onChange={e => setSubtaskDescription(e.target.value)} rows={2} className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" placeholder="Subtask description..." /></div>
+                      <div className="space-y-1"><label className="text-[10px] font-bold text-text-secondary uppercase">Description</label><MentionTextarea value={subtaskDescription} onChange={setSubtaskDescription} rows={2} className="w-full bg-background-primary border border-border-subtle rounded px-2.5 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue" placeholder="Subtask description... Type @ to tag teammates" /></div>
                       <div className="grid grid-cols-2 gap-3">
                         <div className="space-y-1">
                           <label className="text-[10px] font-bold text-text-secondary uppercase">Priority</label>

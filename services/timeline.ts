@@ -45,7 +45,9 @@ export interface ResolvedCode {
 }
 
 export interface PriorityItem {
+  kind?: 'objective' | 'task';
   objective_id: number;
+  task_id?: number | null;
   full_code: string;
   title: string;
   priority: Priority;
@@ -67,7 +69,7 @@ const headers = () => {
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`/api/v1${path}`, { ...init, headers: headers() });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
+  if (!res.ok || body?.status === 'error') {
     const detail = Array.isArray(body?.detail) ? body.detail.map((d: any) => d.msg).join(', ') : body?.detail;
     const err = new Error(detail || body?.message || 'Something went wrong. Please try again.') as Error & { status?: number };
     err.status = res.status;
@@ -103,9 +105,12 @@ export const codesService = {
 
 export const prioritiesService = {
   mine: () => call<{ today: string; items: PriorityItem[] }>(`/priorities/mine`),
-  seen: (objective_ids: number[]) => call<null>(`/priorities/seen`, json('POST', { objective_ids })),
+  seen: (objective_ids: number[], task_ids: number[] = []) =>
+    call<null>(`/priorities/seen`, json('POST', { objective_ids, task_ids })),
   set: (objective_id: number, priority: Priority | null) =>
     call<any>(`/department-targets/objectives/${objective_id}`, json('PUT', { priority })),
+  setTask: (task_id: number, priority: Priority | null) =>
+    call<any>(`/workcenter/${task_id}?ceo_priority=${encodeURIComponent(priority || '')}`, { method: 'PUT' }),
 };
 
 // ---- date helpers shared by the timeline UI

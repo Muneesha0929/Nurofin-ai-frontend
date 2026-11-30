@@ -34,7 +34,7 @@ import {
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 
 const issueSchema = z.object({
@@ -100,6 +100,7 @@ function IssueCenterPage() {
     handleSubmit,
     reset,
     setValue,
+    watch,
     formState: { errors },
   } = useForm<IssueFormValues>({
     resolver: zodResolver(issueSchema),
@@ -661,10 +662,11 @@ function IssueCenterPage() {
 
             <div className="space-y-1.5">
               <label className="text-2xs font-bold text-text-secondary uppercase">Description & Reproduction Steps</label>
-              <Textarea
-                placeholder="Detail what happened, impact, and steps to reproduce..."
+              <MentionTextarea
+                value={watch('description') || ''}
+                onChange={(val) => setValue('description', val, { shouldValidate: true })}
+                placeholder="Detail what happened, impact, and steps to reproduce... Type @ to tag teammates"
                 rows={3}
-                {...register('description')}
                 className={errors.description ? 'border-accent-red' : ''}
               />
               {errors.description && <span className="text-[10px] text-accent-red">{errors.description.message}</span>}
@@ -830,7 +832,7 @@ function IssueCenterPage() {
                   )}
                 </div>
                 <DialogDescription>
-                  {selectedIssue.description}
+                  <MentionContent text={selectedIssue.description} />
                 </DialogDescription>
               </DialogHeader>
 
@@ -960,7 +962,7 @@ function IssueCenterPage() {
                               {f.created_at ? new Date(f.created_at).toLocaleString() : ''}
                             </span>
                           </div>
-                          <p className="text-2xs text-text-secondary leading-relaxed mt-0.5">{f.message}</p>
+                          <p className="text-2xs text-text-secondary leading-relaxed mt-0.5"><MentionContent text={f.message} /></p>
                         </div>
                       </div>
                     ))}
@@ -968,13 +970,15 @@ function IssueCenterPage() {
                 )}
 
                 <div className="flex items-end gap-2">
-                  <Textarea
-                    placeholder="Add a follow-up... (notifies the other party)"
-                    rows={2}
-                    value={followupText}
-                    onChange={e => setFollowupText(e.target.value)}
-                    className="flex-1 text-xs"
-                  />
+                  <div className="flex-1 min-w-0">
+                    <MentionTextarea
+                      placeholder="Add a follow-up... Type @ to tag teammates (notifies tagged teammates)"
+                      rows={2}
+                      value={followupText}
+                      onChange={setFollowupText}
+                      className="text-xs"
+                    />
+                  </div>
                   <button
                     onClick={addFollowup}
                     disabled={followupSending || !followupText.trim()}
@@ -1019,12 +1023,12 @@ function IssueCenterPage() {
             
             <div className="flex flex-col gap-2">
               <label className="text-sm font-bold text-text-secondary">Reason (Optional)</label>
-              <textarea 
+              <MentionTextarea
                 className="w-full bg-background-secondary border border-border-subtle rounded-md px-3 py-2 text-sm text-text-primary focus:outline-none focus:border-accent-blue"
                 rows={3}
-                placeholder="Why are you transferring this issue?"
+                placeholder="Why are you transferring this issue? Type @ to tag teammates"
                 value={transferReason}
-                onChange={(e) => setTransferReason(e.target.value)}
+                onChange={setTransferReason}
               />
             </div>
           </div>

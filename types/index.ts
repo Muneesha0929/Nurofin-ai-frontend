@@ -76,6 +76,8 @@ export interface Task {
   description?: string;
   status: TaskStatus;
   priority: TaskPriority;
+  ceo_priority?: 'P1' | 'P2' | 'P3' | null;
+  ceo_priority_set_at?: string | null;
   dueDate: string;
   source?: string;
   is_issue?: boolean;

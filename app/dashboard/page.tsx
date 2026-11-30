@@ -42,6 +42,8 @@ import { meetingsService } from '@/services/meetings';
 import { projectsService } from '@/services/projects';
 import { usersService } from '@/services/users';
 import { departmentTargetsService, QuarterOverview } from '@/services/departmentTargets';
+import { prioritiesService, PriorityItem } from '@/services/timeline';
+import { canSetPriority } from '@/components/timeline/PriorityChip';
 import { Meeting, Project, Task } from '@/types';
 
 // Dashboard Components
@@ -55,6 +57,7 @@ import { PlanMyDayModal } from '@/components/dashboard/PlanMyDayModal';
 export default function DashboardPage() {
   const { userProfile, issues, searchQuery, inspectMode, setInspectMode } = useStore();
   const isDirector = ['ceo', 'super_admin'].includes((userProfile?.role || '').toLowerCase()) || Number(userProfile?.id) === 1;
+  const isCeo = canSetPriority(userProfile);
   const me = String(userProfile?.id || '');
   const myName = userProfile?.name || 'Executive';
   const [expandedPriorityKey, setExpandedPriorityKey] = useState<string | null>(null);
@@ -63,6 +66,7 @@ export default function DashboardPage() {
 
   // State
   const [overview, setOverview] = useState<QuarterOverview | null>(null);
+  const [ceoPriorities, setCeoPriorities] = useState<PriorityItem[]>([]);
   const [tasks, setTasks] = useState<WCTask[]>([]);
   const [plannerTasks, setPlannerTasks] = useState<Task[]>([]);
   const [objectives, setObjectives] = useState<Entry[]>([]);
@@ -76,6 +80,7 @@ export default function DashboardPage() {
   // Modals & Panels
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
   const [planMyDayOpen, setPlanMyDayOpen] = useState(false);
+  const [myDayAgendaFilter, setMyDayAgendaFilter] = useState<'today' | 'scheduled' | 'all'>('today');
   const [panel, setPanel] = useState<{ kind: 'task'; task: WCTask } | { kind: 'objective'; id: number } | null>(null);
   const [checkinOpen, setCheckinOpen] = useState(false);
   const [completing, setCompleting] = useState<number | null>(null);
@@ -91,8 +96,50 @@ export default function DashboardPage() {
     departmentTargetsService.overview().then(setOverview).catch(() => setOverview(null)); 
   }, []);
 
-  const loadTasks = useCallback(() => { 
-    workcenterService.getTasks({ page_size: 300 }).then(r => setTasks(r.tasks || [])).catch(() => setTasks([])); 
+  const loadCeoPriorities = useCallback(() => {
+    prioritiesService.mine().then(r => setCeoPriorities(r.items || [])).catch(() => setCeoPriorities([]));
+  }, []);
+
+  const loadTasks = useCallback(() => {
+    workcenterService.getTasks({ page_size: 500 })
+      .then((allRes) => {
+        const list = allRes?.tasks || [];
+        if (me && (allRes?.total || list.length) > 500) {
+          return workcenterService.getTasks({ assignee_id: Number(me), page_size: 500 }).then((myRes) => {
+            const merged = new Map<number, WCTask>();
+            for (const t of list) merged.set(Number(t.id), t);
+            for (const t of (myRes?.tasks || [])) if (!merged.has(Number(t.id))) merged.set(Number(t.id), t);
+            setTasks(Array.from(merged.values()));
+          });
+        }
+        setTasks(list);
+      })
+      .catch(() => setTasks([]));
+  }, [me]);
+
+  const patchTaskInState = useCallback((taskId: number, patch: Partial<WCTask>) => {
+    const patchNode = <T extends { id: number; subtasks?: any[] }>(t: T): T => {
+      const updated = Number(t.id) === Number(taskId) ? ({ ...t, ...patch } as T) : t;
+      if (Array.isArray(updated.subtasks) && updated.subtasks.length > 0) {
+        return { ...updated, subtasks: updated.subtasks.map(patchNode) };
+      }
+      return updated;
+    };
+    setTasks(prev => prev.map(patchNode));
+    setPlannerTasks(prev => prev.map(pt => {
+      if (Number(pt.id) !== Number(taskId)) return pt;
+      return {
+        ...pt,
+        ...(patch.status !== undefined ? { status: patch.status as any } : {}),
+        ...(patch.deadline !== undefined ? { dueDate: patch.deadline || '' } : {}),
+        ...(patch.scheduled_date !== undefined ? { scheduledDate: patch.scheduled_date || undefined } : {}),
+        ...(patch.scheduled_start_time !== undefined ? { scheduledStartTime: patch.scheduled_start_time || undefined } : {}),
+        ...(patch.scheduled_end_time !== undefined ? { scheduledEndTime: patch.scheduled_end_time || undefined } : {}),
+        ...(patch.actual_completion_date !== undefined ? { actual_completion_date: patch.actual_completion_date || undefined } : {}),
+        ...(patch.extended_time !== undefined ? { extended_time: patch.extended_time ?? undefined } : {}),
+        ...(patch.ceo_priority !== undefined ? { ceo_priority: patch.ceo_priority } : {}),
+      };
+    }));
   }, []);
 
   const loadPlannerTasks = useCallback(() => {
@@ -126,24 +173,36 @@ export default function DashboardPage() {
 
   useEffect(() => {
     loadOverview(); 
+    loadCeoPriorities();
     loadTasks(); 
     loadPlannerTasks();
     loadMeetings();
     loadProjects();
     loadTeammates();
-  }, [loadOverview, loadTasks, loadPlannerTasks, loadMeetings, loadProjects, loadTeammates]);
+  }, [loadOverview, loadCeoPriorities, loadTasks, loadPlannerTasks, loadMeetings, loadProjects, loadTeammates]);
 
   useEffect(() => { 
     loadObjectives(); 
   }, [loadObjectives]);
 
-  const refreshAll = () => {
-    loadOverview();
-    loadTasks();
-    loadPlannerTasks();
-    loadMeetings();
-    loadObjectives();
-  };
+  const refreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAll = useCallback(() => {
+    if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    refreshTimerRef.current = setTimeout(() => {
+      loadOverview();
+      loadCeoPriorities();
+      loadTasks();
+      loadPlannerTasks();
+      loadMeetings();
+      loadObjectives();
+    }, 180);
+  }, [loadOverview, loadCeoPriorities, loadTasks, loadPlannerTasks, loadMeetings, loadObjectives]);
+
+  useEffect(() => {
+    return () => {
+      if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const handleRefresh = () => {
@@ -153,15 +212,17 @@ export default function DashboardPage() {
     window.addEventListener('issue:updated', handleRefresh);
     window.addEventListener('issue:created', handleRefresh);
     window.addEventListener('objective:updated', handleRefresh);
+    window.addEventListener('cos:changed', handleRefresh);
     window.addEventListener('app:refresh', handleRefresh);
     return () => {
       window.removeEventListener('task:created', handleRefresh);
       window.removeEventListener('issue:updated', handleRefresh);
       window.removeEventListener('issue:created', handleRefresh);
       window.removeEventListener('objective:updated', handleRefresh);
+      window.removeEventListener('cos:changed', handleRefresh);
       window.removeEventListener('app:refresh', handleRefresh);
     };
-  }, [loadOverview, loadTasks, loadPlannerTasks, loadMeetings, loadObjectives]);
+  }, [loadOverview, loadCeoPriorities, loadTasks, loadPlannerTasks, loadMeetings, loadObjectives]);
 
   // Open Complete Task modal with Extended Time options
   const handleTaskComplete = (taskId: number) => {
@@ -210,7 +271,7 @@ export default function DashboardPage() {
           parent_title: t.parent_title || parentTitle || null,
           assigned_to_name: assName,
           deadline: t.deadline || t.scheduled_date || null,
-          scheduled_date: t.scheduled_date || t.scheduledDate || (t.deadline ? t.deadline.slice(0, 10) : null),
+          scheduled_date: t.scheduled_date || t.scheduledDate || null,
           scheduled_start_time: t.scheduled_start_time || t.scheduledStartTime || t.start_time || null,
           scheduled_end_time: t.scheduled_end_time || t.scheduledEndTime || t.end_time || null,
         });
@@ -332,8 +393,8 @@ export default function DashboardPage() {
           if (pt.dueDate && !existing.deadline) existing.deadline = pt.dueDate;
           const sTime = pt.scheduledStartTime || pt.scheduled_start_time || pt.start_time;
           const eTime = pt.scheduledEndTime || pt.scheduled_end_time || pt.end_time;
-          if (sTime) existing.scheduled_start_time = sTime;
-          if (eTime) existing.scheduled_end_time = eTime;
+          if (sTime && !existing.scheduled_start_time) existing.scheduled_start_time = sTime;
+          if (eTime && !existing.scheduled_end_time) existing.scheduled_end_time = eTime;
         }
       });
     }
@@ -384,11 +445,25 @@ export default function DashboardPage() {
     });
   }, [allFlattenedTasks, qLower]);
 
-  // Priorities (P1, P2, P3...): scoped strictly to the current member's assigned objectives & deadline tasks under them (CEO can toggle My vs Team)
+  // Priorities (ONLY CEO-assigned P1, P2, P3 on objectives, sub-objectives, or tasks; never auto-generated)
   const prioritiesList = useMemo(() => {
+    const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
     const showAllTeam = isDirector && priorityScope === 'team';
+
+    // Index overview objectives & tasks so we can enrich drawer/dropdown details
+    const objNodeById = new Map<number, { node: any; deptName: string }>();
+    const walkOv = (node: any, deptName: string) => {
+      if (!node || !node.id) return;
+      objNodeById.set(Number(node.id), { node, deptName });
+      if (Array.isArray(node.children)) node.children.forEach((c: any) => walkOv(c, deptName));
+    };
+    for (const dept of overview?.departments || []) {
+      for (const obj of dept.objectives_tree || []) walkOv(obj, dept.name);
+    }
+
     const items: Array<{
       key: string;
+      pLabel: 'P1' | 'P2' | 'P3';
       rank: number;
       kind: 'objective' | 'task';
       id: number;
@@ -404,89 +479,52 @@ export default function DashboardPage() {
     }> = [];
     const seenKeys = new Set<string>();
 
-    const walkTaskTree = (t: any, deptName: string, objTitle: string) => {
-      if (!t || !t.id) return;
-      const done = Boolean(t.done) || isTaskDone(t.status);
-      const assignedToMe = t.assignee?.id != null && String(t.assignee.id) === me;
-      if (!done && (showAllTeam || assignedToMe)) {
-        const key = `task-${t.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          const dl = t.deadline ? String(t.deadline).slice(0, 10) : null;
-          const isOverdueOrToday = Boolean(dl && dl <= now);
-          const pr = String(t.priority || 'medium').toLowerCase();
-          items.push({
-            key,
-            rank: isOverdueOrToday ? 1 : pr === 'critical' ? 1 : pr === 'high' ? 2 : dl ? 2 : 3,
-            kind: 'task',
-            id: t.id,
-            title: t.title,
-            departmentName: deptName,
-            ownerName: t.assignee?.name || 'Unassigned',
-            date: dl,
-            status: t.status,
-            updatesCount: t.followup_count ?? (t.followups?.length || 0),
-            objectiveTitle: objTitle,
-            task: {
-              ...t,
-              assigned_to_id: t.assignee?.id ?? null,
-              assigned_to_name: t.assignee?.name ?? null,
-              assigned_to_avatar: t.assignee?.avatar ?? null,
-            } as WCTask,
-          });
-        }
-      }
-      if (Array.isArray(t.subtasks)) {
-        t.subtasks.forEach((st: any) => walkTaskTree(st, deptName, objTitle));
-      }
-    };
+    for (const pi of ceoPriorities || []) {
+      if (!PRIO_RANK[pi.priority]) continue;
+      if (pi.status === 'done' || pi.status === 'completed') continue;
+      const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
+      const itemId = isTask ? Number(pi.task_id) : Number(pi.objective_id);
+      const key = isTask ? `task-${itemId}` : `obj-${itemId}`;
+      if (seenKeys.has(key)) continue;
 
-    const walkObjective = (node: any, deptName: string) => {
-      if (!node || !node.id) return;
-      const isObjDone = node.status === 'done';
-      const isOwnedByMe = node.owner?.id != null && String(node.owner.id) === me;
+      const ov = !isTask ? objNodeById.get(itemId) : undefined;
+      const wcTask = isTask ? allFlattenedTasks.find(t => Number(t.id) === itemId) : undefined;
 
-      // Include objective-level priority if owned by me (or CEO Team view) and active
-      if (!isObjDone && (showAllTeam || isOwnedByMe)) {
-        const key = `obj-${node.id}`;
-        if (!seenKeys.has(key)) {
-          seenKeys.add(key);
-          const dl = node.deadline ? String(node.deadline).slice(0, 10) : null;
-          const isOverdueOrToday = Boolean(dl && dl <= now);
-          items.push({
-            key,
-            rank: isOverdueOrToday ? 1 : dl ? 2 : 3,
-            kind: 'objective',
-            id: node.id,
-            title: node.code ? `${node.code} ${node.title}` : node.title,
-            departmentName: deptName,
-            ownerName: node.owner?.name || 'Unassigned',
-            date: dl,
-            status: node.status,
-            updatesCount: node.update_count ?? (node.updates?.length || 0),
-            objectiveNode: node,
-          });
-        }
+      // Show user's own priorities + unassigned priorities by default (CEO can toggle "All Team" to see everyone's)
+      if (isDirector && !showAllTeam) {
+        const isUnassigned = !pi.owner || pi.owner.id == null;
+        const ownedByMe = pi.owner?.id != null && String(pi.owner.id) === me;
+        const hasMyTask = isTask
+          ? Boolean(wcTask && (!wcTask.assigned_to_id || String(wcTask.assigned_to_id) === me))
+          : Boolean(
+              ov?.node && (
+                (ov.node.tasks || []).some((t: any) => !t.assignee?.id || String(t.assignee?.id) === me) ||
+                (ov.node.children || []).some((c: any) =>
+                  !c.owner?.id || String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.assignee?.id || String(t.assignee?.id) === me)
+                )
+              )
+            );
+        if (!isUnassigned && !ownedByMe && !hasMyTask) continue;
       }
 
-      // Include tasks under this objective that are assigned to me (or all if CEO Team view)
-      if (Array.isArray(node.tasks)) {
-        node.tasks.forEach((t: any) => walkTaskTree(t, deptName, node.code ? `${node.code} ${node.title}` : node.title));
-      }
-      if (Array.isArray(node.children)) {
-        node.children.forEach((sub: any) => walkObjective(sub, deptName));
-      }
-    };
-
-    if (overview?.departments) {
-      for (const dept of overview.departments) {
-        for (const obj of dept.objectives_tree || []) {
-          walkObjective(obj, dept.name);
-        }
-      }
+      seenKeys.add(key);
+      items.push({
+        key,
+        pLabel: pi.priority,
+        rank: PRIO_RANK[pi.priority],
+        kind: isTask ? 'task' : 'objective',
+        id: itemId,
+        title: pi.full_code && !pi.title.startsWith(pi.full_code) ? `${pi.full_code} ${pi.title}` : pi.title,
+        departmentName: pi.department?.name || ov?.deptName || 'General',
+        ownerName: pi.owner?.name || 'Unassigned',
+        date: pi.deadline ? String(pi.deadline).slice(0, 10) : null,
+        status: pi.status,
+        updatesCount: isTask ? (wcTask?.comments_count ?? 0) : (ov?.node?.update_count ?? (ov?.node?.updates?.length || 0)),
+        task: wcTask,
+        objectiveNode: ov?.node,
+      });
     }
 
-    // Sort strictly: tasks/objectives with deadlines first (overdue/soonest deadline -> P1, P2, P3...)
     items.sort((a, b) => {
       if (a.rank !== b.rank) return a.rank - b.rank;
       const da = a.date || '9999-12-31';
@@ -495,42 +533,92 @@ export default function DashboardPage() {
       return a.kind === 'objective' && b.kind !== 'objective' ? -1 : 1;
     });
 
-    const filtered = !qLower
+    return !qLower
       ? items
       : items.filter(it =>
-          `${it.title} ${it.departmentName} ${it.ownerName} ${it.objectiveTitle || ''} ${it.date || ''}`.toLowerCase().includes(qLower)
+          `${it.pLabel} ${it.title} ${it.departmentName} ${it.ownerName} ${it.objectiveTitle || ''} ${it.date || ''}`.toLowerCase().includes(qLower)
         );
+  }, [ceoPriorities, overview, allFlattenedTasks, isDirector, priorityScope, me, qLower]);
 
-    return filtered.slice(0, 10).map((it, idx) => ({ ...it, pLabel: `P${idx + 1}` }));
-  }, [overview, isDirector, priorityScope, me, qLower, now]);
-
-  // Map task ID -> priority label (P1, P2, P3...) for Plan My Day ordering & warnings
+  // Map task ID -> CEO-assigned priority label (P1, P2, P3 ONLY) for Plan My Day ordering & warnings
   const priorityTaskRanks = useMemo(() => {
+    const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
     const map: Record<number, { label: string; rank: number; objectiveTitle?: string }> = {};
-    prioritiesList.forEach((it, idx) => {
-      const rank = idx + 1;
-      const label = it.pLabel;
-      if (it.kind === 'task') {
-        map[Number(it.id)] = { label, rank, objectiveTitle: it.objectiveTitle };
-      } else if (it.kind === 'objective' && it.objectiveNode) {
-        const assignNodeTasks = (node: any) => {
-          for (const t of node.tasks || []) {
-            const assignedToMe = t.assignee?.id != null && String(t.assignee.id) === me;
-            if (!t.done && (isDirector || assignedToMe) && !map[Number(t.id)]) {
-              map[Number(t.id)] = {
-                label,
-                rank,
-                objectiveTitle: node.code ? `${node.code} ${node.title}` : node.title,
-              };
+
+    const assignFromNode = (node: any, inheritedPrio?: string | null) => {
+      if (!node || !node.id) return;
+      const ownPrio = node.priority && PRIO_RANK[node.priority] ? node.priority : null;
+      const effPrio = ownPrio || (inheritedPrio && PRIO_RANK[inheritedPrio] ? inheritedPrio : null);
+
+      if (effPrio && node.status !== 'done') {
+        const objLabel = node.full_code || (node.code ? `${node.code} ${node.title}` : node.title);
+        const walkTasks = (ts: any[]) => {
+          for (const t of ts || []) {
+            if (!t || !t.id) continue;
+            const rank = PRIO_RANK[effPrio];
+            const prev = map[Number(t.id)];
+            if (!t.done && (!prev || rank < prev.rank)) {
+              map[Number(t.id)] = { label: effPrio, rank, objectiveTitle: objLabel };
             }
+            if (Array.isArray(t.subtasks)) walkTasks(t.subtasks);
           }
-          for (const sub of node.children || []) assignNodeTasks(sub);
         };
-        assignNodeTasks(it.objectiveNode);
+        walkTasks(node.tasks || []);
       }
-    });
+
+      if (Array.isArray(node.children)) {
+        for (const sub of node.children) assignFromNode(sub, effPrio);
+      }
+    };
+
+    for (const dept of overview?.departments || []) {
+      for (const obj of dept.objectives_tree || []) assignFromNode(obj, null);
+    }
+
+    // Also include tasks directly marked P1/P2/P3 by the CEO (from Task Center or /priorities/mine)
+    for (const t of allFlattenedTasks) {
+      const cp = String((t as any).ceo_priority || '').trim().toUpperCase();
+      if (PRIO_RANK[cp]) {
+        const rank = PRIO_RANK[cp];
+        const prev = map[Number(t.id)];
+        if (!prev || rank < prev.rank) {
+          map[Number(t.id)] = { label: cp, rank, objectiveTitle: prev?.objectiveTitle };
+        }
+      }
+    }
+
+    for (const pi of ceoPriorities || []) {
+      if ((pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0)) && PRIO_RANK[pi.priority]) {
+        const tid = Number(pi.task_id);
+        const rank = PRIO_RANK[pi.priority];
+        const prev = map[tid];
+        if (!prev || rank < prev.rank) {
+          map[tid] = { label: pi.priority, rank, objectiveTitle: prev?.objectiveTitle };
+        }
+      }
+    }
+
     return map;
-  }, [prioritiesList, isDirector, me]);
+  }, [overview, allFlattenedTasks, ceoPriorities]);
+
+  // Priorities relevant to the signed-in user (own + unassigned) for Plan My Day scheduling prompts
+  const myPrioritiesForPlanning = useMemo(() => {
+    const out: PriorityItem[] = [];
+    for (const pi of ceoPriorities || []) {
+      if (!pi || pi.status === 'done' || pi.status === 'completed') continue;
+      if (!isDirector) {
+        out.push(pi);
+        continue;
+      }
+      const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
+      const isUnassigned = !pi.owner || pi.owner.id == null;
+      const ownedByMe = pi.owner?.id != null && String(pi.owner.id) === me;
+      if (isUnassigned || ownedByMe || (isTask && allFlattenedTasks.some(t => Number(t.id) === Number(pi.task_id) && String(t.assigned_to_id) === me))) {
+        out.push(pi);
+      }
+    }
+    return out;
+  }, [ceoPriorities, isDirector, me, allFlattenedTasks]);
 
   // Daily once-per-day automatic "Plan Your Day Today" popup
   useEffect(() => {
@@ -563,7 +651,7 @@ export default function DashboardPage() {
     if (item.kind === 'objective') {
       departmentTargetsService.getObjective(item.id).then(setExpandedPriorityDetail).catch(() => {});
     } else {
-      workcenterService.getComments(item.id).then(comments => setExpandedPriorityDetail({ comments })).catch(() => {});
+      workcenterService.getTask(item.id).then(t => setPanel({ kind: 'task', task: t })).catch(() => {});
     }
   };
 
@@ -583,6 +671,10 @@ export default function DashboardPage() {
     const dDate = getTaskDueDate(t);
     return isMine && dDate === now;
   });
+  const allTodayTasksForPlanning = useMemo(
+    () => allFlattenedTasks.filter(t => String(t.assigned_to_id) === me && getTaskDueDate(t) === now),
+    [allFlattenedTasks, me, now]
+  );
   const todayMeetings = meetings.filter(m => m.date === now && (isDirector || m.attendees?.includes(myName) || String(m.owner_id) === me));
 
   return (
@@ -660,14 +752,13 @@ export default function DashboardPage() {
         />
       ) : (
         <div className="space-y-5">
-          {/* PRIORITIES (P1, P2, P3...) scoped to my assigned objectives & deadlines */}
-          {(prioritiesList.length > 0 || isDirector) && (
-            <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-2.5">
+          {/* PRIORITIES (Always visible: own + unassigned P1/P2/P3, or empty message) */}
+          <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Flag size={14} className="text-accent-red" />
                   <h2 className="text-xs font-extrabold uppercase tracking-wider text-text-primary">
-                    My Objective Priorities ({prioritiesList.length})
+                    Priorities ({prioritiesList.length})
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 flex-wrap">
@@ -678,7 +769,7 @@ export default function DashboardPage() {
                         onClick={() => setPriorityScope('mine')}
                         className={cn('px-2 py-0.5 rounded-md font-semibold cursor-pointer', priorityScope === 'mine' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
                       >
-                        My Assigned
+                        My Priorities
                       </button>
                       <button
                         type="button"
@@ -709,7 +800,7 @@ export default function DashboardPage() {
               </div>
 
               {prioritiesList.length === 0 ? (
-                <div className="text-xs text-text-secondary py-2">No active priorities assigned under your objectives right now.</div>
+                <div className="text-xs text-text-secondary py-2">There is no priority for you today.</div>
               ) : (
                 <div className="space-y-1.5">
                   {prioritiesList.map(item => {
@@ -809,8 +900,7 @@ export default function DashboardPage() {
                 })}
                 </div>
               )}
-            </div>
-          )}
+          </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* LEFT: "My Day" Agenda & Smart Quick-Add */}
@@ -828,7 +918,10 @@ export default function DashboardPage() {
                 onRefresh={refreshAll}
                 onOpenMeetingModal={() => setMeetingModalOpen(true)}
                 onCompleteTask={handleTaskComplete}
+                onTaskPatched={patchTaskInState}
                 prefillAssignee={prefillAssignee}
+                agendaFilter={myDayAgendaFilter}
+                onAgendaFilterChange={setMyDayAgendaFilter}
               />
             </div>
 
@@ -974,10 +1067,14 @@ export default function DashboardPage() {
         overdueTasks={myOverdueTasks}
         allAssignedTasks={allFlattenedTasks}
         priorityRanks={priorityTaskRanks}
+        ceoPriorities={myPrioritiesForPlanning}
+        hodDeptIds={(overview?.departments || []).filter(d => String(d.hod?.id) === me).map(d => Number(d.id))}
         currentUserId={me}
-        todayTasks={todayTasks}
+        todayTasks={allTodayTasksForPlanning}
         todayMeetings={todayMeetings}
         onRefresh={refreshAll}
+        onTaskPatched={patchTaskInState}
+        onDonePlanning={() => setMyDayAgendaFilter('all')}
       />
 
       <DailyCheckinModal 

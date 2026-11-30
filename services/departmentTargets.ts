@@ -37,6 +37,7 @@ export interface ObjectiveNode {
   project_name?: string | null;
   project?: { id: number; name: string } | null;
   deadline: string | null;
+  own_deadline?: string | null;
   original_deadline?: string | null;
   deadline_changes?: number;
   priority?: Priority | null;
@@ -78,9 +79,11 @@ export interface LinkedTask {
   description?: string | null;
   status: string;
   priority?: string;
+  ceo_priority?: Priority | null;
   done: boolean;
   start_date?: string | null;
   deadline: string | null;
+  own_deadline?: string | null;
   original_deadline?: string | null;
   deadline_changes?: number;
   scheduled_date?: string | null;
@@ -287,6 +290,11 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(`${BASE}${path}`, { ...init, headers: headers() });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
+      localStorage.removeItem('auth_token');
+      window.location.replace('/login');
+      throw new Error('Your session expired. Redirecting to login...');
+    }
     const detail = Array.isArray(body?.detail) ? body.detail.map((d: any) => d.msg).join(', ') : body?.detail;
     throw new Error(detail || body?.message || 'Something went wrong. Please try again.');
   }

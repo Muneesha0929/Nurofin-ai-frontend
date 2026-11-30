@@ -6,6 +6,7 @@ import { cn } from '@/utils/cn';
 import { WCTask } from '@/services/workcenter';
 import { DeadlineItem } from '@/services/departmentTargets';
 import { StatusChip, fmtDay } from '@/components/SidePanel';
+import { MentionTextarea } from '@/components/ui/MentionTextarea';
 
 /** One row on the calendar / lists: either a Task Center task or a department objective. */
 export interface Entry {
@@ -231,7 +232,7 @@ export function QuickNotes({ userId }: { userId?: string }) {
   return (
     <Card title={<span className="flex items-center gap-1.5"><StickyNote size={14} className="text-accent-orange" /> Quick notes</span>}
       right={<span className="text-[11px] text-text-secondary">{saved ? 'Saved on this device' : 'Saving…'}</span>}>
-      <textarea value={text} onChange={e => change(e.target.value)} rows={7} placeholder="Ideas, reminders, things to bring up with the team…"
+      <MentionTextarea value={text} onChange={change} rows={7} placeholder="Ideas, reminders, things to bring up with the team… Type @ to tag teammates"
         className="w-full flex-1 rounded-lg border border-border-subtle bg-background-primary px-3 py-2 text-[13px] leading-relaxed outline-none focus:border-accent-blue resize-y" />
     </Card>
   );

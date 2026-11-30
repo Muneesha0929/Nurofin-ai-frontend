@@ -1,5 +1,7 @@
 'use client';
 
+import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
+
 import React, { Suspense, createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -110,6 +112,8 @@ function DepartmentList() {
   const canManageTargets = director || isHod;
 
   const load = useCallback(() => {
+    if (typeof window !== 'undefined' && !localStorage.getItem('auth_token')) return;
+    setError('');
     api.overview().then(setData).catch(e => setError(e.message));
   }, []);
   useEffect(load, [load]);
@@ -180,10 +184,10 @@ function DepartmentList() {
       )}
 
       {data && data.departments.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
           {filteredDepartments.map(d => (
             <div key={d.id} className="relative group/card">
-              <DeptCard d={d} quarter={data.quarter} />
+              <DeptCard d={d} quarter={data.quarter} showTree />
               {director && (
                 <div className="absolute bottom-3 right-3 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
                   <HoldToDelete compact label={`Delete ${d.name}`} onConfirm={() => remove(d)} />
@@ -331,6 +335,8 @@ function DepartmentView({ id, focusId }: { id: number; focusId: number | null })
   }, []);
 
   const load = useCallback(() => {
+    if (typeof window !== 'undefined' && !localStorage.getItem('auth_token')) return;
+    setError('');
     api.getDepartment(id, fy).then(d => {
       setData(d);
       setOpen(prev => prev.size ? prev : new Set(d.fiscal_year === d.current.fiscal_year ? [d.current.quarter_number] : []));
@@ -491,6 +497,7 @@ function QuarterBlock({ dept, q, projects, open, onToggle, reload }: { dept: Dep
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [showObjectives, setShowObjectives] = useState(true);
+  const [showQuarterDetails, setShowQuarterDetails] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -530,65 +537,73 @@ function QuarterBlock({ dept, q, projects, open, onToggle, reload }: { dept: Dep
 
       {open && (
         <div className="border-t border-border-subtle p-5 flex flex-col gap-4">
-          {/* Department target */}
-          <div className="rounded-xl bg-background-primary border border-border-subtle p-4 md:p-5">
-            <div className="flex items-center gap-2 text-[12px] text-text-secondary mb-2">
-              <Target size={13} className="text-accent-blue" /> Department target for {dept.name} · {q.short}
-              {q.message_updated_at && <span>· updated {new Date(q.message_updated_at + 'Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>}
-              {canEditTarget && !editing && q.message && <Btn kind="ghost" className="ml-auto" onClick={() => { setDraft(q.message || ''); setEditing(true); }}><Pencil size={12} /> Edit</Btn>}
-            </div>
-            {editing ? (
-              <div className="flex flex-col gap-2">
-                <textarea autoFocus value={draft} onChange={e => setDraft(e.target.value)} rows={8} maxLength={20000}
-                  placeholder={`What does ${dept.name} have to achieve in ${q.short}? Write it the way you would explain it in a meeting.`}
-                  className={cn(inputCls, 'text-[14px] leading-relaxed')} />
-                <div className="flex gap-2 items-center">
-                  <Btn kind="primary" onClick={saveMessage} disabled={busy}>{busy ? 'Saving…' : dept.hod ? `Save and notify ${dept.hod.name.split(' ')[0]}` : 'Save target'}</Btn>
-                  <Btn kind="ghost" onClick={() => setEditing(false)}>Cancel</Btn>
-                </div>
-              </div>
-            ) : q.message ? (
-              <div className="flex flex-col gap-2 max-w-3xl">{paragraphs(q.message).map((p, i) => <p key={i} className="text-[14px] leading-relaxed whitespace-pre-line">{p}</p>)}</div>
-            ) : (
-              <div className="flex flex-col gap-2 items-start">
-                <div className="text-[13px] text-text-secondary">
-                  {canEditTarget ? `No target written for ${q.short} yet.` : 'No target written for this quarter yet.'}
-                </div>
-                {canEditTarget && <Btn kind="primary" onClick={() => { setDraft(''); setEditing(true); }}><Pencil size={12} /> Write the {q.short} target</Btn>}
-              </div>
-            )}
-          </div>
-
-          {/* Quarter result (Director only) */}
-          {(q.status !== 'upcoming' || q.outcome) && (
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-              <span className="font-semibold text-text-secondary">Quarter result:</span>
-              {is_director ? (
-                <>
-                  {(['achieved', 'met_partly', 'not_met'] as Outcome[]).map(o => (
-                    <button key={o} onClick={() => setOutcome(q.outcome === o ? null : o)}
-                      className={cn('px-2.5 py-1 rounded-full border text-[12px] font-semibold transition-colors',
-                        q.outcome === o ? 'border-transparent ' + { achieved: 'bg-accent-green text-white', met_partly: 'bg-accent-orange text-white', not_met: 'bg-accent-red text-white' }[o] : 'border-border-subtle text-text-secondary hover:text-text-primary')}>
-                      {OUTCOME_LABEL[o]}
-                    </button>
-                  ))}
-                  <span className="text-text-secondary">Only you can mark this.</span>
-                </>
-              ) : q.outcome ? <Chip tone={outcomeTone(q.outcome)}>{q.outcome_label}</Chip> : <span className="text-text-secondary">The Director marks this at the end of the quarter.</span>}
-            </div>
-          )}
-
-          {error && <ErrorNote text={error} />}
-
-          {/* Objectives */}
-          {(q.objectives > 0 || can_plan) && (
-            <div>
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            {(q.objectives > 0 || can_plan) && (
               <Btn onClick={() => setShowObjectives(!showObjectives)} aria-expanded={showObjectives}>
                 <ChevronRight size={14} className={cn('transition-transform', showObjectives && 'rotate-90')} />
                 {showObjectives ? 'Hide' : 'View'} objectives ({q.objectives})
               </Btn>
-            </div>
+            )}
+            <Btn kind="ghost" onClick={() => setShowQuarterDetails(!showQuarterDetails)} aria-expanded={showQuarterDetails}>
+              <ChevronRight size={14} className={cn('transition-transform', showQuarterDetails && 'rotate-90')} />
+              {showQuarterDetails ? 'Hide' : 'Show'} department target &amp; quarter details
+            </Btn>
+          </div>
+
+          {showQuarterDetails && (
+            <>
+              {/* Department target */}
+              <div className="rounded-xl bg-background-primary border border-border-subtle p-4 md:p-5">
+                <div className="flex items-center gap-2 text-[12px] text-text-secondary mb-2">
+                  <Target size={13} className="text-accent-blue" /> Department target for {dept.name} · {q.short}
+                  {q.message_updated_at && <span>· updated {new Date(q.message_updated_at + 'Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}</span>}
+                  {canEditTarget && !editing && q.message && <Btn kind="ghost" className="ml-auto" onClick={() => { setDraft(q.message || ''); setEditing(true); }}><Pencil size={12} /> Edit</Btn>}
+                </div>
+                {editing ? (
+                  <div className="flex flex-col gap-2">
+                    <textarea autoFocus value={draft} onChange={e => setDraft(e.target.value)} rows={8} maxLength={20000}
+                      placeholder={`What does ${dept.name} have to achieve in ${q.short}? Write it the way you would explain it in a meeting.`}
+                      className={cn(inputCls, 'text-[14px] leading-relaxed')} />
+                    <div className="flex gap-2 items-center">
+                      <Btn kind="primary" onClick={saveMessage} disabled={busy}>{busy ? 'Saving…' : dept.hod ? `Save and notify ${dept.hod.name.split(' ')[0]}` : 'Save target'}</Btn>
+                      <Btn kind="ghost" onClick={() => setEditing(false)}>Cancel</Btn>
+                    </div>
+                  </div>
+                ) : q.message ? (
+                  <div className="flex flex-col gap-2 max-w-3xl">{paragraphs(q.message).map((p, i) => <p key={i} className="text-[14px] leading-relaxed whitespace-pre-line">{p}</p>)}</div>
+                ) : (
+                  <div className="flex flex-col gap-2 items-start">
+                    <div className="text-[13px] text-text-secondary">
+                      {canEditTarget ? `No target written for ${q.short} yet.` : 'No target written for this quarter yet.'}
+                    </div>
+                    {canEditTarget && <Btn kind="primary" onClick={() => { setDraft(''); setEditing(true); }}><Pencil size={12} /> Write the {q.short} target</Btn>}
+                  </div>
+                )}
+              </div>
+
+              {/* Quarter result (Director only) */}
+              {(q.status !== 'upcoming' || q.outcome) && (
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                  <span className="font-semibold text-text-secondary">Quarter result:</span>
+                  {is_director ? (
+                    <>
+                      {(['achieved', 'met_partly', 'not_met'] as Outcome[]).map(o => (
+                        <button key={o} onClick={() => setOutcome(q.outcome === o ? null : o)}
+                          className={cn('px-2.5 py-1 rounded-full border text-[12px] font-semibold transition-colors',
+                            q.outcome === o ? 'border-transparent ' + { achieved: 'bg-accent-green text-white', met_partly: 'bg-accent-orange text-white', not_met: 'bg-accent-red text-white' }[o] : 'border-border-subtle text-text-secondary hover:text-text-primary')}>
+                          {OUTCOME_LABEL[o]}
+                        </button>
+                      ))}
+                      <span className="text-text-secondary">Only you can mark this.</span>
+                    </>
+                  ) : q.outcome ? <Chip tone={outcomeTone(q.outcome)}>{q.outcome_label}</Chip> : <span className="text-text-secondary">The Director marks this at the end of the quarter.</span>}
+                </div>
+              )}
+            </>
           )}
+
+          {error && <ErrorNote text={error} />}
+
           {showObjectives && <ObjectiveList dept={dept} q={q} projects={projects} reload={reload} />}
         </div>
       )}
@@ -620,8 +635,9 @@ function ObjectiveList({ dept, q, projects, reload }: { dept: DepartmentDetail; 
 }
 
 function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: ObjectiveNode; n: number; dept: DepartmentDetail; q: DepartmentQuarter; people: PersonBrief[]; projects: Project[]; reload: () => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [showFollowups, setShowFollowups] = useState(false);
+  const [showOtherDetails, setShowOtherDetails] = useState(false);
   const [objUpdateText, setObjUpdateText] = useState('');
   const [postingObjUpdate, setPostingObjUpdate] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -665,7 +681,7 @@ function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: Objecti
   }
 
   return (
-    <div id={`objective-${o.id}`} className="border border-border-subtle rounded-xl overflow-hidden scroll-mt-24">
+    <div id={`objective-${o.id}`} className="border border-border-subtle rounded-xl scroll-mt-24">
       <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3', p1Accent(prio))}>
         <button onClick={() => setOpen(!open)} aria-expanded={open} aria-label="Show tasks and sub-objectives" title={open ? 'Hide tasks & sub-objectives' : 'Show tasks & sub-objectives'} className="text-text-secondary hover:text-text-primary cursor-pointer">
           <ChevronRight size={15} className={cn('transition-transform', open && 'rotate-90')} />
@@ -680,7 +696,7 @@ function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: Objecti
                 type="button"
                 onClick={() => {
                   if (inspectMode === 'drawer') openPanel(o.id);
-                  else { setOpen(true); setShowFollowups(!showFollowups); }
+                  else { setOpen(true); setShowOtherDetails(true); setShowFollowups(!showFollowups); }
                 }}
                 className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-full bg-accent-blue/10 text-accent-blue hover:bg-accent-blue/20 cursor-pointer"
               >
@@ -739,64 +755,94 @@ function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: Objecti
       </div>
       {open && (
         <div className="border-t border-border-subtle">
-          {/* Objective Follow-ups / Updates */}
-          {(updates.length > 0 || showFollowups) && (
-            <div className="px-4 py-2.5 pl-12 bg-background-primary/40 border-b border-border-subtle space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[10.5px] font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1">
-                  <MessageSquare size={11} className="text-accent-blue" /> Objective Follow-ups ({updateCount})
-                </span>
-                <button type="button" onClick={() => openPanel(o.id)} className="text-[11px] font-semibold text-accent-blue hover:underline cursor-pointer">
-                  Open in Drawer
-                </button>
-              </div>
-              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
-                {updates.map(u => (
-                  <div key={u.id} className="rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-[12px] space-y-0.5">
-                    <div className="text-[11px] text-text-secondary flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-text-primary">{formatISTDate(u.created_at)}</span>
-                      <span className="font-mono">· {formatISTTime(u.created_at, { withTimezone: false })}</span>
-                      <span className="font-bold text-accent-blue">· {u.user?.name || 'Teammate'}</span>
-                    </div>
-                    <div className="text-text-primary whitespace-pre-line">{u.text}</div>
-                  </div>
-                ))}
-              </div>
-              <form onSubmit={postObjUpdate} className="flex items-center gap-1.5">
-                <input
-                  value={objUpdateText}
-                  onChange={e => setObjUpdateText(e.target.value)}
-                  placeholder={`Post follow-up on Objective ${objCode}...`}
-                  className="flex-1 rounded-md border border-border-subtle bg-background-primary px-2.5 py-1 text-[11.5px] outline-none focus:border-accent-blue"
-                />
-                <button type="submit" disabled={postingObjUpdate || !objUpdateText.trim()} className="px-2.5 py-1 rounded-md bg-accent-blue text-white text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer">
-                  <Send size={10} /> Post
-                </button>
-              </form>
-            </div>
-          )}
           {o.children.map((c, j) => <SubRow key={c.id} c={c} code={codeOf(c, prefix, `${o.code || n}.${j + 1}`)} dept={dept} q={q} people={people} projects={projects} reload={reload} />)}
-          <div className="px-4 py-1.5 border-t border-border-subtle first:border-t-0 pl-12">
-            {o.tasks.length > 0 && <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-text-secondary pt-1">Tasks directly on this objective</div>}
-            <ObjectiveTasks
-              objectiveId={o.id}
-              tasks={o.tasks}
-              people={people}
-              onChanged={reload}
-              parentCode={objCode}
-              startIndex={o.children.length ? o.children.length + 1 : 1}
-              projectId={o.project_id}
-              onOpenTask={openTask}
-              canPlan={can_plan}
-            />
+
+          {/* Other details (Tasks, Objective Follow-ups, Add Sub-objective) hidden by default */}
+          <div className="px-4 py-1.5 border-t border-border-subtle first:border-t-0 pl-10 flex items-center justify-between flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowOtherDetails(v => !v)}
+              className="text-[11.5px] font-semibold text-text-secondary hover:text-accent-blue inline-flex items-center gap-1 cursor-pointer py-0.5"
+            >
+              <ChevronRight size={12} className={cn('transition-transform', showOtherDetails && 'rotate-90')} />
+              <span>
+                {showOtherDetails ? 'Hide tasks & follow-ups' : `Show tasks & follow-ups (${o.tasks.length + updateCount})`}
+              </span>
+            </button>
+            {can_plan && !adding && (
+              <button
+                type="button"
+                onClick={() => { setShowOtherDetails(true); setAdding(true); }}
+                className="text-[11.5px] font-semibold text-accent-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Plus size={12} /> Add sub-objective
+              </button>
+            )}
           </div>
-          {can_plan && (adding
-            ? <div className="p-3 border-t border-border-subtle bg-background-primary">
-                <ObjectiveForm people={people} projects={projects} defaultProject={o.project_id ?? undefined} q={q} sub parentId={o.id} onCancel={() => setAdding(false)}
-                  onSubmit={async v => { await api.createObjective({ department_id: dept.id, fiscal_year: q.fiscal_year, quarter_number: q.quarter_number, parent_id: o.id, ...v }); setAdding(false); reload(); }} />
+
+          {showOtherDetails && (
+            <>
+              {(updates.length > 0 || showFollowups) && (
+                <div className="px-4 py-2.5 pl-12 bg-background-primary/40 border-t border-border-subtle space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-text-secondary flex items-center gap-1">
+                      <MessageSquare size={11} className="text-accent-blue" /> Objective Follow-ups ({updateCount})
+                    </span>
+                    <button type="button" onClick={() => openPanel(o.id)} className="text-[11px] font-semibold text-accent-blue hover:underline cursor-pointer">
+                      Open in Drawer
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                    {updates.map(u => (
+                      <div key={u.id} className="rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-[12px] space-y-0.5">
+                        <div className="text-[11px] text-text-secondary flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-text-primary">{formatISTDate(u.created_at)}</span>
+                          <span className="font-mono">· {formatISTTime(u.created_at, { withTimezone: false })}</span>
+                          <span className="font-bold text-accent-blue">· {u.user?.name || 'Teammate'}</span>
+                        </div>
+                        <div className="text-text-primary whitespace-pre-line"><MentionContent text={u.text} /></div>
+                      </div>
+                    ))}
+                  </div>
+                  <form onSubmit={postObjUpdate} className="flex items-center gap-1.5">
+                    <div className="flex-1 min-w-0">
+                      <MentionTextarea
+                        singleLine
+                        value={objUpdateText}
+                        onChange={setObjUpdateText}
+                        placeholder={`Post follow-up on Objective ${objCode}... Type @ to tag teammates`}
+                        className="rounded-md border border-border-subtle bg-background-primary px-2.5 py-1 text-[11.5px] outline-none focus:border-accent-blue"
+                      />
+                    </div>
+                    <button type="submit" disabled={postingObjUpdate || !objUpdateText.trim()} className="px-2.5 py-1 rounded-md bg-accent-blue text-white text-[11px] font-semibold disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer">
+                      <Send size={10} /> Post
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              <div className="px-4 py-1.5 border-t border-border-subtle pl-12">
+                {o.tasks.length > 0 && <div className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-text-secondary pt-1">Tasks directly on this objective</div>}
+                <ObjectiveTasks
+                  objectiveId={o.id}
+                  tasks={o.tasks}
+                  people={people}
+                  onChanged={reload}
+                  parentCode={objCode}
+                  startIndex={o.children.length ? o.children.length + 1 : 1}
+                  projectId={o.project_id}
+                  onOpenTask={openTask}
+                  canPlan={can_plan}
+                />
               </div>
-            : <div className="px-4 py-2 border-t border-border-subtle first:border-t-0"><Btn kind="ghost" onClick={() => setAdding(true)}><Plus size={13} /> Add sub-objective</Btn></div>)}
-          {!o.children.length && !can_plan && <div className="px-4 py-2.5 text-[12px] text-text-secondary">No sub-objectives yet.</div>}
+              {can_plan && adding && (
+                <div className="p-3 border-t border-border-subtle bg-background-primary">
+                  <ObjectiveForm people={people} projects={projects} defaultProject={o.project_id ?? undefined} q={q} sub parentId={o.id} onCancel={() => setAdding(false)}
+                    onSubmit={async v => { await api.createObjective({ department_id: dept.id, fiscal_year: q.fiscal_year, quarter_number: q.quarter_number, parent_id: o.id, ...v }); setAdding(false); reload(); }} />
+                </div>
+              )}
+            </>
+          )}
         </div>
       )}
     </div>
@@ -899,7 +945,7 @@ function SubRow({ c, code, dept, q, people, projects, reload }: { c: ObjectiveNo
                 <span className="font-semibold text-text-primary">{formatISTDate(u.created_at)}</span>
                 <span className="text-text-secondary font-mono"> · {formatISTTime(u.created_at, { withTimezone: false })}</span>
                 <span className="font-bold text-accent-blue"> · {u.user?.name || 'Teammate'}</span>
-                <span className="text-text-primary"> — {u.text}</span>
+                <span className="text-text-primary"> — <MentionContent text={u.text} /></span>
               </div>
             ))}
           </div>
@@ -1002,7 +1048,9 @@ function ObjectiveForm({ people, projects, initial, defaultOwner, defaultProject
   const [title, setTitle] = useState(initial?.title || '');
   const [owner, setOwner] = useState<number | ''>(initial?.owner?.id ?? defaultOwner ?? '');
   const [projectId, setProjectId] = useState<number | ''>(initial?.own_project_id ?? initial?.project_id ?? defaultProject ?? '');
-  const [deadline, setDeadline] = useState(initial?.deadline || '');
+  const [deadline, setDeadline] = useState(
+    initial?.own_deadline !== undefined ? (initial.own_deadline || '') : (initial?.deadline || '')
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [nextCode, setNextCode] = useState<string | null>(null);
@@ -1038,7 +1086,14 @@ function ObjectiveForm({ people, projects, initial, defaultOwner, defaultProject
         </select>
         <input type="date" value={deadline} onChange={e => setDeadline(e.target.value)} aria-label="Deadline" className={inputCls} />
       </div>
-      {!deadline && <div className="text-[11.5px] text-text-secondary">{q.short} runs {fmtDate(q.start)} – {fmtDate(q.end)}.</div>}
+      {!deadline && (
+        <div className="text-[11.5px] text-text-secondary">
+          {initial?.parent_id && initial?.deadline
+            ? `No custom date set — inherits parent objective deadline (${fmtDate(initial.deadline)}). `
+            : ''}
+          {q.short} runs {fmtDate(q.start)} – {fmtDate(q.end)}.
+        </div>
+      )}
       {error && <ErrorNote text={error} />}
       <div className="flex gap-2">
         <Btn type="submit" kind="primary" disabled={busy}>{busy ? 'Saving…' : initial ? 'Save' : sub ? 'Add sub-objective' : 'Add objective'}</Btn>

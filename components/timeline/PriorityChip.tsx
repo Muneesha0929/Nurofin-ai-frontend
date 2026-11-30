@@ -15,9 +15,16 @@ const ROLES_CAN_SET = ['ceo', 'super_admin'];
 export const canSetPriority = (profile?: { id?: string | number; role?: string } | null) =>
   !!profile && (ROLES_CAN_SET.includes(String(profile.role || '').toLowerCase()) || String(profile.id) === '1');
 
+const normalizePriority = (p?: string | null): Priority | null => {
+  if (!p) return null;
+  const up = String(p).trim().toUpperCase();
+  return up === 'P1' || up === 'P2' || up === 'P3' ? (up as Priority) : null;
+};
+
 /** Read-only chip (renders nothing when there is no priority). */
-export function PriorityBadge({ p, className }: { p?: Priority | null; className?: string }) {
-  const m = p ? PRIORITY_META[p] : undefined;
+export function PriorityBadge({ p, className }: { p?: Priority | string | null; className?: string }) {
+  const norm = normalizePriority(p);
+  const m = norm ? PRIORITY_META[norm] : undefined;
   if (!m) return null; // only P1-P3; ignore anything else (e.g. a task's high/medium/low)
   return (
     <span title={m.hint} className={cn('normal-case inline-flex items-center gap-1 rounded-md border px-1.5 py-[1px] text-[10.5px] font-bold shrink-0', m.cls, className)}>
@@ -28,9 +35,9 @@ export function PriorityBadge({ p, className }: { p?: Priority | null; className
 
 /** Chip that becomes a picker for the CEO. Others see the read-only badge. */
 export function PriorityPicker({
-  objectiveId, value, canEdit, onChanged, className,
-}: { objectiveId: number; value?: Priority | null; canEdit: boolean; onChanged?: (p: Priority | null) => void; className?: string }) {
-  value = value && PRIORITY_META[value] ? value : null;
+  objectiveId, taskId, value, canEdit, onChanged, className,
+}: { objectiveId?: number; taskId?: number; value?: Priority | string | null; canEdit: boolean; onChanged?: (p: Priority | null) => void; className?: string }) {
+  const normValue = normalizePriority(value);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState('');
@@ -44,16 +51,24 @@ export function PriorityPicker({
     return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
   }, [open]);
 
-  if (!canEdit) return <PriorityBadge p={value} className={className} />;
+  if (!canEdit) return <PriorityBadge p={normValue} className={className} />;
 
   const pick = async (p: Priority | null) => {
     setSaving(true); setErr('');
     try {
-      await prioritiesService.set(objectiveId, p);
+      if (taskId) {
+        await prioritiesService.setTask(taskId, p);
+      } else if (objectiveId) {
+        await prioritiesService.set(objectiveId, p);
+      }
       onChanged?.(p);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+        if (taskId) window.dispatchEvent(new CustomEvent('task:created'));
+      }
       setOpen(false);
     } catch (e: any) {
-      setErr(e.message);
+      setErr(e?.message || 'Failed to save priority.');
     } finally {
       setSaving(false);
     }
@@ -65,24 +80,24 @@ export function PriorityPicker({
         type="button"
         disabled={saving}
         onClick={() => setOpen(o => !o)}
-        title={value ? `${PRIORITY_META[value].hint} — click to change` : 'Set a priority'}
+        title={normValue ? `${PRIORITY_META[normValue].hint} — click to change` : 'Set a priority'}
         className={cn(
           'normal-case inline-flex items-center gap-1 rounded-md border px-1.5 py-[1px] text-[10.5px] font-bold transition-colors',
-          value ? PRIORITY_META[value].cls : 'border-dashed border-border-subtle text-text-secondary hover:text-text-primary hover:border-text-secondary',
+          normValue ? PRIORITY_META[normValue].cls : 'border-dashed border-border-subtle text-text-secondary hover:text-text-primary hover:border-text-secondary',
         )}
       >
-        {value ? <><span className={cn('w-1.5 h-1.5 rounded-full', PRIORITY_META[value].dot)} />{value}</> : '+ P'}
+        {normValue ? <><span className={cn('w-1.5 h-1.5 rounded-full', PRIORITY_META[normValue].dot)} />{normValue}</> : '+ P'}
       </button>
       {open && (
         <div className="absolute z-50 top-full left-0 mt-1 w-56 rounded-xl border border-border-subtle bg-background-secondary shadow-xl p-1.5 normal-case">
           {(['P1', 'P2', 'P3'] as Priority[]).map(p => (
             <button key={p} type="button" onClick={() => pick(p)}
-              className={cn('w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] hover:bg-[var(--bg-primary)]', value === p && 'bg-[var(--bg-primary)]')}>
+              className={cn('w-full flex items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.5px] hover:bg-[var(--bg-primary)]', normValue === p && 'bg-[var(--bg-primary)]')}>
               <PriorityBadge p={p} />
               <span className="text-text-secondary">{PRIORITY_META[p].hint}</span>
             </button>
           ))}
-          {value && (
+          {normValue && (
             <button type="button" onClick={() => pick(null)} className="w-full rounded-lg px-2 py-1.5 text-left text-[12.5px] text-text-secondary hover:bg-[var(--bg-primary)]">
               Remove priority
             </button>

@@ -26,6 +26,8 @@ export const tasksService = {
       description: t.description || '',
       status: t.status,
       priority: t.priority,
+      ceo_priority: t.ceo_priority ?? null,
+      ceo_priority_set_at: t.ceo_priority_set_at ?? null,
       dueDate: t.deadline || '',
       assignedTo: {
         id: t.assigned_to_id?.toString() || t.assigned_to?.id?.toString() || '',
@@ -55,6 +57,7 @@ export const tasksService = {
       description: task.description,
       status: task.status,
       priority: task.priority,
+      ...(task.ceo_priority !== undefined ? { ceo_priority: task.ceo_priority } : {}),
       deadline: task.dueDate,
       assigned_to_id: (task as any).assigneeId ? parseInt((task as any).assigneeId, 10) : ((task as any).assigneeId === "" ? null : undefined),
       project_id: task.projectId ? parseInt(task.projectId, 10) : (task.projectId === "" ? null : undefined),
@@ -79,6 +82,8 @@ export const tasksService = {
       description: t.description || '',
       status: t.status,
       priority: t.priority,
+      ceo_priority: t.ceo_priority ?? null,
+      ceo_priority_set_at: t.ceo_priority_set_at ?? null,
       dueDate: t.deadline || '',
       assignedTo: {
         id: t.assigned_to_id?.toString() || t.assigned_to?.id?.toString() || '',
@@ -100,6 +105,7 @@ export const tasksService = {
       description: task.description,
       status: task.status,
       priority: task.priority,
+      ...(task.ceo_priority !== undefined ? { ceo_priority: task.ceo_priority } : {}),
       deadline: task.dueDate,
       assigned_to_id: (task as any).assigneeId ? parseInt((task as any).assigneeId, 10) : ((task as any).assigneeId === "" ? null : undefined),
       project_id: task.projectId ? parseInt(task.projectId, 10) : (task.projectId === "" ? null : undefined),
@@ -130,6 +136,8 @@ export const tasksService = {
       description: t.description || '',
       status: t.status,
       priority: t.priority,
+      ceo_priority: t.ceo_priority ?? null,
+      ceo_priority_set_at: t.ceo_priority_set_at ?? null,
       dueDate: t.deadline || '',
       assignedTo: {
         id: t.assigned_to_id?.toString() || t.assigned_to?.id?.toString() || '',

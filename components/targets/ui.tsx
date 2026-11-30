@@ -97,60 +97,138 @@ export function QuarterPills({ quarter }: { quarter: QuarterInfo }) {
   );
 }
 
-export function DeptCard({ d, quarter }: { d: OverviewDepartment; quarter: QuarterInfo }) {
+export function DeptCard({ d, quarter, showTree = false }: { d: OverviewDepartment; quarter: QuarterInfo; showTree?: boolean }) {
   const h = deptHealth(d.health);
+  const [showDetails, setShowDetails] = useState(false);
   const allMembers = [
     ...(d.hod ? [d.hod] : []),
     ...d.members.filter(m => !d.hod || m.id !== d.hod.id),
   ];
+  const tree = d.objectives_tree || [];
+  const prefix = deptPrefix(d);
+
   return (
-    <Link
-      href={`/departments?id=${d.id}`}
-      className="bg-background-secondary border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 hover:-translate-y-0.5 hover:border-border-active transition-all normal-case"
-    >
-      {/* 1. Department Name & Progress Status */}
-      <div className="flex items-center justify-between gap-2.5">
+    <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 hover:border-border-active transition-all normal-case">
+      {/* 1. Department Name & Open Link */}
+      <Link href={`/departments?id=${d.id}`} className="flex items-center justify-between gap-2.5 group">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-[15px] font-extrabold text-text-primary leading-tight truncate">{d.name}</span>
+          <span className="text-[15px] font-extrabold text-text-primary group-hover:text-accent-blue transition-colors leading-tight truncate">{d.name}</span>
           {d.short_code && (
             <span className="font-mono text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue shrink-0">
               ##{d.short_code}
             </span>
           )}
         </div>
-        <span className="text-[18px] font-extrabold text-text-primary shrink-0">
-          {d.progress === null ? '—' : `${Math.round(d.progress)}%`}
+        <span className="text-[11.5px] font-semibold text-accent-blue shrink-0">
+          Open →
         </span>
-      </div>
+      </Link>
 
-      <PaceBar
-        value={d.progress ?? 0}
-        h={d.progress === null ? null : h}
-        pace={quarter.status === 'current' ? quarterPace(quarter) : undefined}
-      />
+      {/* 2. Objectives & Sub-objectives (Visible by default when showTree is enabled) */}
+      {showTree && (
+        <div className="flex flex-col gap-2 border-t border-border-subtle pt-2.5">
+          {tree.length === 0 ? (
+            <div className="text-[12px] text-text-secondary">No objectives for {quarter.short} yet.</div>
+          ) : (
+            tree.map((o, idx) => {
+              const objCode = codeOf(o, prefix, String(idx + 1));
+              return (
+                <div key={o.id} className="rounded-xl bg-background-primary/60 border border-border-subtle/80 px-2.5 py-2 space-y-1.5">
+                  <Link
+                    href={`/departments?id=${d.id}&objective=${o.id}`}
+                    className="flex items-start justify-between gap-2 group"
+                  >
+                    <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue shrink-0 mt-0.5">
+                        {objCode}
+                      </span>
+                      <span className="text-[12.5px] font-semibold text-text-primary group-hover:text-accent-blue whitespace-normal break-words leading-snug">
+                        {o.title}
+                      </span>
+                    </div>
+                    {o.deadline && (
+                      <span className="text-[10.5px] text-text-secondary shrink-0 mt-0.5">{o.deadline.slice(0, 10)}</span>
+                    )}
+                  </Link>
 
-      {/* 2. Members List & Profiles */}
-      <div className="flex items-center justify-between gap-2 pt-1 text-[12px] text-text-secondary">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="flex shrink-0">
-            {allMembers.slice(0, 6).map((m, i) => (
-              <span key={m.id} className={cn(i > 0 && '-ml-1.5')}>
-                <Avatar p={m} size={24} ring />
-              </span>
-            ))}
-          </span>
-          <span className="truncate text-[11.5px] font-medium text-text-secondary">
-            {allMembers.length > 0
-              ? allMembers.slice(0, 3).map(m => m.name.split(' ')[0]).join(', ') +
-                (allMembers.length > 3 ? ` +${allMembers.length - 3}` : '')
-              : 'No members yet'}
-          </span>
+                  {o.children && o.children.length > 0 && (
+                    <div className="pl-3 ml-1.5 border-l border-border-subtle space-y-1">
+                      {o.children.map((c, cIdx) => {
+                        const subCode = codeOf(c, prefix, `${idx + 1}.${cIdx + 1}`);
+                        return (
+                          <Link
+                            key={c.id}
+                            href={`/departments?id=${d.id}&objective=${c.id}`}
+                            className="flex items-start justify-between gap-2 group py-0.5"
+                          >
+                            <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                              <span className="font-mono text-[9.5px] font-semibold px-1 py-0.5 rounded bg-background-secondary border border-border-subtle text-text-secondary shrink-0">
+                                {subCode}
+                              </span>
+                              <span className="text-[11.5px] text-text-primary group-hover:text-accent-blue whitespace-normal break-words leading-snug">
+                                {c.title}
+                              </span>
+                            </div>
+                            {c.deadline && (
+                              <span className="text-[10px] text-text-secondary shrink-0">{c.deadline.slice(0, 10)}</span>
+                            )}
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
         </div>
-        <span className="shrink-0 text-[11px] font-semibold">
-          {allMembers.length} {allMembers.length === 1 ? 'member' : 'members'}
-        </span>
-      </div>
-    </Link>
+      )}
+
+      {/* 3. Other Details (Progress & Members) — hidden by default on Departments tree view */}
+      {(!showTree || showDetails) && (
+        <>
+          <div className="flex items-center justify-between gap-2 text-[12px] text-text-secondary">
+            <span>Progress</span>
+            <span className="font-bold text-text-primary">{d.progress === null ? '—' : `${Math.round(d.progress)}%`}</span>
+          </div>
+          <PaceBar
+            value={d.progress ?? 0}
+            h={d.progress === null ? null : h}
+            pace={quarter.status === 'current' ? quarterPace(quarter) : undefined}
+          />
+          <div className="flex items-center justify-between gap-2 pt-1 text-[12px] text-text-secondary">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="flex shrink-0">
+                {allMembers.slice(0, 6).map((m, i) => (
+                  <span key={m.id} className={cn(i > 0 && '-ml-1.5')}>
+                    <Avatar p={m} size={24} ring />
+                  </span>
+                ))}
+              </span>
+              <span className="truncate text-[11.5px] font-medium text-text-secondary">
+                {allMembers.length > 0
+                  ? allMembers.slice(0, 3).map(m => m.name.split(' ')[0]).join(', ') +
+                    (allMembers.length > 3 ? ` +${allMembers.length - 3}` : '')
+                  : 'No members yet'}
+              </span>
+            </div>
+            <span className="shrink-0 text-[11px] font-semibold">
+              {allMembers.length} {allMembers.length === 1 ? 'member' : 'members'}
+            </span>
+          </div>
+        </>
+      )}
+
+      {showTree && (
+        <button
+          type="button"
+          onClick={() => setShowDetails(v => !v)}
+          className="text-[11px] font-semibold text-text-secondary hover:text-text-primary text-left pt-1 border-t border-border-subtle/60 cursor-pointer"
+        >
+          {showDetails ? 'Hide progress & members' : `Show progress & members (${allMembers.length})`}
+        </button>
+      )}
+    </div>
   );
 }
 

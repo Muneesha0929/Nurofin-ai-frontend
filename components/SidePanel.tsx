@@ -22,6 +22,7 @@ import { DeadlineBadge } from '@/components/timeline/DeadlineBadge';
 import { StatusSelect, OBJECTIVE_STATUS_OPTIONS, codeOf, deptPrefix, useOptimistic } from '@/components/targets/ui';
 import { useStore } from '@/lib/store';
 import type { Priority } from '@/services/timeline';
+import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
 
 export const fmtDay = (iso?: string | null) =>
   iso ? new Date(iso.slice(0, 10) + 'T00:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
@@ -345,7 +346,7 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
             {o.updates.length ? o.updates.map(u => (
               <div key={u.id} className="p-3 rounded-xl bg-background-secondary border border-border-subtle space-y-1">
                 <UpdateMetaLine createdAt={u.created_at} userName={u.user?.name} />
-                <p className="text-[13px] leading-relaxed whitespace-pre-line text-text-primary">{u.text}</p>
+                <p className="text-[13px] leading-relaxed whitespace-pre-line text-text-primary"><MentionContent text={u.text} /></p>
               </div>
             )) : (
               <div className="text-[12.5px] text-text-secondary py-4 text-center">No follow-ups or updates yet.</div>
@@ -354,14 +355,15 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
 
           {o.permissions.can_post && (
             <form onSubmit={post} className="shrink-0 px-5 py-3 border-t border-border-subtle bg-background-secondary flex gap-2 items-end">
-              <textarea
-                value={text}
-                onChange={e => setText(e.target.value)}
-                rows={2}
-                maxLength={4000}
-                placeholder="Write a follow-up or progress update..."
-                className="flex-1 rounded-xl border border-border-subtle bg-background-primary px-3 py-2 text-[12.5px] outline-none focus:border-accent-blue resize-none"
-              />
+              <div className="flex-1 min-w-0">
+                <MentionTextarea
+                  value={text}
+                  onChange={setText}
+                  rows={2}
+                  placeholder="Write a follow-up or progress update... Type @ to tag teammates"
+                  className="rounded-xl border border-border-subtle bg-background-primary px-3 py-2 text-[12.5px] outline-none focus:border-accent-blue resize-none"
+                />
+              </div>
               <button
                 type="submit"
                 disabled={busy || !text.trim()}
@@ -388,6 +390,8 @@ const TASK_STATUSES = [
 ];
 
 export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTask; canChange: boolean; onClose: () => void; onChanged?: () => void }) {
+  const { userProfile } = useStore();
+  const isCeo = canSetPriority(userProfile);
   const [t, setT] = useState<WCTask>(task);
   const [comments, setComments] = useState<TaskComment[]>([]);
   const [loadingComments, setLoadingComments] = useState(true);
@@ -415,7 +419,7 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDesc, setEditDesc] = useState(task.description || '');
   const [editDeadline, setEditDeadline] = useState(task.deadline ? task.deadline.slice(0, 10) : '');
-  const [editPriority, setEditPriority] = useState(task.priority || 'medium');
+  const [editCeoPriority, setEditCeoPriority] = useState<Priority | ''>((task as any).ceo_priority || '');
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadTaskAndComments = useCallback(() => {
@@ -425,7 +429,7 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
         setEditTitle(res.title || '');
         setEditDesc(res.description || '');
         setEditDeadline(res.deadline ? res.deadline.slice(0, 10) : '');
-        setEditPriority(res.priority || 'medium');
+        setEditCeoPriority(((res as any).ceo_priority as Priority) || '');
       })
       .catch(() => {});
 
@@ -502,12 +506,15 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
         title: editTitle.trim(),
         description: editDesc.trim(),
         ...(!currentDl && editDeadline ? { deadline: editDeadline } : {}),
-        priority: editPriority,
+        ...(isCeo ? { ceo_priority: (editCeoPriority || null) as any } : {}),
       });
       setT(prev => ({ ...prev, ...updated }));
       setEditing(false);
       onChanged?.();
-      if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('task:created'));
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
     } catch (e: any) {
       setError(e.message || 'Failed to save task changes.');
     } finally {
@@ -568,22 +575,30 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
             </div>
             <div>
               <Label>Description</Label>
-              <textarea value={editDesc} onChange={e => setEditDesc(e.target.value)} rows={2} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12.5px] outline-none focus:border-accent-blue" />
+              <MentionTextarea
+                value={editDesc}
+                onChange={setEditDesc}
+                rows={2}
+                placeholder="Description... Type @ to tag teammates"
+                className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12.5px] outline-none focus:border-accent-blue"
+              />
             </div>
-            <div className="grid grid-cols-2 gap-2">
+            <div className={isCeo ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
               <div>
                 <Label>{t.deadline ? 'Deadline (locked — use Extend)' : 'Deadline'}</Label>
                 <input type="date" value={editDeadline} disabled={!!t.deadline} onChange={e => setEditDeadline(e.target.value)} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12px] disabled:opacity-60" />
               </div>
-              <div>
-                <Label>Priority</Label>
-                <select value={editPriority} onChange={e => setEditPriority(e.target.value)} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12px]">
-                  <option value="critical">Critical (P1)</option>
-                  <option value="high">High (P1/P2)</option>
-                  <option value="medium">Medium (P2)</option>
-                  <option value="low">Low (P3)</option>
-                </select>
-              </div>
+              {isCeo && (
+                <div>
+                  <Label>CEO Priority</Label>
+                  <select value={editCeoPriority} onChange={e => setEditCeoPriority(e.target.value as Priority | '')} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12px]">
+                    <option value="">None (normal)</option>
+                    <option value="P1">P1</option>
+                    <option value="P2">P2</option>
+                    <option value="P3">P3</option>
+                  </select>
+                </div>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               <button type="submit" disabled={savingEdit} className="px-3 py-1.5 rounded-lg bg-accent-blue text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer">
@@ -600,10 +615,13 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
                 </span>
               )}
               <StatusChip status={t.status} overdue={overdue} />
-              {t.priority && (
-                <span className="text-[10.5px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-lg bg-background-primary border border-border-subtle text-text-secondary">
-                  {t.priority}
-                </span>
+              {(isCeo || (t as any).ceo_priority) && (
+                <PriorityPicker
+                  taskId={t.id}
+                  value={(t as any).ceo_priority ?? null}
+                  canEdit={isCeo}
+                  onChanged={reloadTask}
+                />
               )}
               {t.project_name && (
                 <span className="text-[10.5px] font-semibold px-2 py-0.5 rounded-lg bg-accent-blue/10 text-accent-blue inline-flex items-center gap-1">
@@ -648,7 +666,7 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
 
             {t.description && (
               <div className="p-2.5 rounded-xl bg-background-primary border border-border-subtle text-[12.5px] leading-relaxed whitespace-pre-line">
-                {t.description}
+                <MentionContent text={t.description} />
               </div>
             )}
 
@@ -759,13 +777,13 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
                     <span>{c.is_followup_completed ? 'Done' : 'Pending'}</span>
                   </button>
                 </div>
-                <p className="text-[13px] leading-relaxed whitespace-pre-line text-text-primary">{c.content}</p>
+                <p className="text-[13px] leading-relaxed whitespace-pre-line text-text-primary"><MentionContent text={c.content} /></p>
                 {c.replies && c.replies.length > 0 && (
                   <div className="pl-3 border-l-2 border-border-subtle space-y-1.5 pt-1">
                     {c.replies.map(r => (
                       <div key={r.id} className="text-[12px] space-y-0.5">
                         <UpdateMetaLine createdAt={r.created_at} userName={r.user_name} />
-                        <p className="text-text-primary whitespace-pre-line">{r.content}</p>
+                        <p className="text-text-primary whitespace-pre-line"><MentionContent text={r.content} /></p>
                       </div>
                     ))}
                   </div>
@@ -776,13 +794,15 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
         </div>
 
         <form onSubmit={postFollowup} className="shrink-0 px-5 py-3 border-t border-border-subtle bg-background-secondary flex gap-2 items-end">
-          <textarea
-            value={followupText}
-            onChange={e => setFollowupText(e.target.value)}
-            rows={2}
-            placeholder="Add a follow-up or update on this task..."
-            className="flex-1 rounded-xl border border-border-subtle bg-background-primary px-3 py-2 text-[12.5px] outline-none focus:border-accent-blue resize-none"
-          />
+          <div className="flex-1 min-w-0">
+            <MentionTextarea
+              value={followupText}
+              onChange={setFollowupText}
+              rows={2}
+              placeholder="Add a follow-up or update on this task... Type @ to tag teammates"
+              className="rounded-xl border border-border-subtle bg-background-primary px-3 py-2 text-[12.5px] outline-none focus:border-accent-blue resize-none"
+            />
+          </div>
           <button
             type="submit"
             disabled={postingFollowup || !followupText.trim()}

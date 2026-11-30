@@ -39,6 +39,8 @@ import {
   TaskComment,
 } from '@/services/workcenter';
 import { MentionTextarea, MentionContent, MentionUser } from '@/components/ui/MentionTextarea';
+import { PriorityBadge, PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
+import type { Priority } from '@/services/timeline';
 import { UserProfile as UserType, Project } from '@/types';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
@@ -134,9 +136,9 @@ const STATUS_OPTIONS = [
 ];
 
 const PRIORITY_OPTIONS = [
-  { value: 'low', label: 'Low', color: 'text-accent-blue bg-accent-blue/10 border-accent-blue/20' },
-  { value: 'medium', label: 'Medium', color: 'text-accent-orange bg-accent-orange/10 border-accent-orange/20' },
-  { value: 'high', label: 'High', color: 'text-accent-red bg-accent-red/10 border-accent-red/20' },
+  { value: 'P1', label: 'P1', color: 'text-rose-700 dark:text-rose-300 bg-rose-500/15 border-rose-500/30' },
+  { value: 'P2', label: 'P2', color: 'text-amber-700 dark:text-amber-300 bg-amber-500/15 border-amber-500/30' },
+  { value: 'P3', label: 'P3', color: 'text-sky-700 dark:text-sky-300 bg-sky-500/15 border-sky-500/30' },
 ];
 
 /* ─── Helpers ─────────────────────────────────────────────────────────────── */
@@ -584,20 +586,27 @@ export default function TaskCenterPage() {
 
   const handleEditTask = async (payload: any) => {
     if (!editingTask) return;
-    const { cos_objective_id = '', cos_objective_prev = '', cos_feature_id = '', cos_feature_prev = '', ...rest } = payload;
+    const { cos_objective_id = '', cos_objective_prev = '', cos_feature_id = '', cos_feature_prev = '', subtasks: _subtasks, ...rest } = payload;
     const task = editingTask;
     // The first deadline is set here; moving an existing one needs a reason, so it goes through the Move deadline dialog.
     const existing = (task.deadline || '').slice(0, 10);
     const wanted = (rest.deadline || '').slice(0, 10);
     const deadlineMoved = !!existing && !!wanted && wanted !== existing;
     if (existing) delete rest.deadline;
-    await workcenterService.updateTask(task.id, {
+    const updatedTask = await workcenterService.updateTask(task.id, {
       ...rest,
       parent_id: rest.parent_id ? Number(rest.parent_id) : 0,
     });
+    if (selectedTask && selectedTask.id === task.id && updatedTask) {
+      setSelectedTask(prev => (prev ? { ...prev, ...updatedTask } : updatedTask));
+    }
     await syncTaskObjective(task.id, cos_objective_id, cos_objective_prev).catch(console.error);
     await syncTaskFeature(task.id, cos_feature_id, cos_feature_prev).catch(console.error);
     await loadData();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('task:created'));
+      window.dispatchEvent(new CustomEvent('cos:changed'));
+    }
     if (deadlineMoved) {
       const code = linkCode(taskLinksMap[String(task.id)]);
       setMoveDialog({ ids: [task.id], current: existing, presetDate: wanted, title: `${code ? code + ' ' : ''}${task.title}` });
@@ -1365,10 +1374,9 @@ export default function TaskCenterPage() {
                 className="bg-background-primary border border-border-subtle text-xs rounded-lg px-3 py-2 text-text-primary font-bold outline-none cursor-pointer"
               >
                 <option value="">All Priorities</option>
-                <option value="low">🟢 Low</option>
-                <option value="medium">🔵 Medium</option>
-                <option value="high">🟠 High</option>
-                <option value="critical">🔴 Critical</option>
+                <option value="P1">🔴 P1 (CEO Priority)</option>
+                <option value="P2">🟠 P2 (CEO Priority)</option>
+                <option value="P3">🔵 P3 (CEO Priority)</option>
               </select>
               <select
                 aria-label="Filter by Project"
@@ -2318,9 +2326,7 @@ export default function TaskCenterPage() {
                         {t.daysOverdue} days overdue
                       </p>
                     </div>
-                    <span className={cn("px-1.5 py-0.5 rounded text-[8px] font-extrabold border uppercase flex-shrink-0", getPriorityColor(t.priority))}>
-                      {t.priority}
-                    </span>
+                    <PriorityBadge p={(t as any).ceo_priority} />
                   </div>
                 ))}
                 {overdueTasksList.length === 0 && (
@@ -3575,11 +3581,9 @@ function GroupedTaskFeed({
                           )}
                         </div>
 
-                        {/* 8. Priority */}
+                        {/* 8. CEO Priority */}
                         <div className="w-14 flex-shrink-0">
-                          <span className={cn("px-2 py-0.5 rounded border text-[8px] font-extrabold uppercase select-none tracking-wider", getPriorityColor(task.priority))}>
-                            {task.priority}
-                          </span>
+                          <PriorityBadge p={(task as any).ceo_priority} />
                         </div>
 
                         {/* 9. View Subtask Button */}
@@ -3694,10 +3698,8 @@ function GroupedTaskFeed({
 
                         {/* Middle metadata bar */}
                         <div className="flex flex-wrap items-center gap-3.5 text-xs">
-                          {/* Priority Badge */}
-                          <span className={cn("px-2 py-0.5 rounded border text-[8px] font-extrabold uppercase select-none tracking-wider", getPriorityColor(task.priority))}>
-                            {task.priority}
-                          </span>
+                          {/* CEO Priority Badge (only shown if set by CEO) */}
+                          <PriorityBadge p={(task as any).ceo_priority} />
 
                           {/* Deadline */}
                           <RowDeadline task={task} label={linkCode(taskLinksMap[String(task.id)])} onChanged={onRefresh} />
@@ -3990,9 +3992,7 @@ function TaskTableView({
               </TableCell>
               <TableCell className="text-[11px] text-text-secondary font-semibold">{task.project_name || 'General'}</TableCell>
               <TableCell>
-                <span className={cn("px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase", getPriorityColor(task.priority))}>
-                  {task.priority}
-                </span>
+                <PriorityBadge p={(task as any).ceo_priority} />
               </TableCell>
               <TableCell onClick={e => e.stopPropagation()}>
                 <RowDeadline task={task} label={code} onChanged={onRefresh} />
@@ -4444,9 +4444,14 @@ function TaskDetailDialog({
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-border-subtle/40">
             <DialogDescription className="flex flex-wrap items-center gap-2 m-0">
-              <span className={cn("px-2 py-0.5 rounded border text-[9px] font-bold uppercase", getPriorityColor(task.priority))}>
-                {task.priority}
-              </span>
+              {(canSetPriority(userProfile) || (task as any).ceo_priority) && (
+                <PriorityPicker
+                  taskId={task.id}
+                  value={((task as any).ceo_priority as Priority) ?? null}
+                  canEdit={canSetPriority(userProfile)}
+                  onChanged={() => onRefreshTask(task.id)}
+                />
+              )}
               <span className="text-[11px] bg-surface-card px-2.5 py-0.5 rounded border border-border-subtle flex items-center gap-1.5 font-semibold text-text-primary">
                 <span className={cn("w-2 h-2 rounded-full inline-block", getStatusDot(task.status))} />
                 {getStatusLabel(task.status)}
@@ -5328,11 +5333,14 @@ function CreateEditTaskDialog({
   defaultStatus?: string;
   allTasks?: WCTask[];
 }) {
+  const { userProfile } = useStore();
+  const isCeo = canSetPriority(userProfile);
   const isEdit = !!task;
   interface FormSubtask {
     title: string;
     assigned_to_id: string;
     priority: string;
+    ceo_priority?: Priority | '';
     estimated_hours: string;
     start_date: string;
     deadline: string;
@@ -5345,6 +5353,7 @@ function CreateEditTaskDialog({
     title: '',
     description: '',
     priority: 'medium',
+    ceo_priority: '' as Priority | '',
     status: 'todo',
     assigned_to_id: '',
     reviewer_id: '',
@@ -5356,6 +5365,7 @@ function CreateEditTaskDialog({
     parent_id: '',
   });
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
   // optional link to a quarter objective (stored by the department-targets API, not on the task)
   const [objectiveId, setObjectiveId] = useState('');
   const [objectivePrev, setObjectivePrev] = useState('');
@@ -5376,12 +5386,14 @@ function CreateEditTaskDialog({
 
   useEffect(() => {
     if (open) {
+      setSaveError('');
       if (task) {
         setSubtasks([]);
         setForm({
           title: task.title,
           description: task.description || '',
           priority: task.priority,
+          ceo_priority: ((task as any).ceo_priority as Priority) || '',
           status: task.status,
           assigned_to_id: task.assigned_to_id ? String(task.assigned_to_id) : '',
           reviewer_id: task.reviewer_id ? String(task.reviewer_id) : '',
@@ -5398,6 +5410,7 @@ function CreateEditTaskDialog({
           title: '',
           description: '',
           priority: 'medium',
+          ceo_priority: '',
           status: defaultStatus || 'todo',
           assigned_to_id: '',
           reviewer_id: '',
@@ -5414,6 +5427,7 @@ function CreateEditTaskDialog({
           title: '',
           description: '',
           priority: 'medium',
+          ceo_priority: '',
           status: defaultStatus || 'todo',
           assigned_to_id: '',
           reviewer_id: '',
@@ -5483,28 +5497,39 @@ function CreateEditTaskDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) return;
-    onSave({
-      ...form,
-      assigned_to_id: form.assigned_to_id ? Number(form.assigned_to_id) : 0,
-      reviewer_id: form.reviewer_id ? Number(form.reviewer_id) : 0,
-      project_id: form.project_id ? Number(form.project_id) : 0,
-      quarter_id: form.quarter_id ? Number(form.quarter_id) : 0,
-      estimated_hours: form.estimated_hours ? Number(form.estimated_hours) : 0,
-      parent_id: form.parent_id ? Number(form.parent_id) : 0,
-      description: form.description || '',
-      start_date: form.start_date || '',
-      deadline: form.deadline || '',
-      cos_objective_id: objectiveId,
-      cos_objective_prev: objectivePrev,
-      cos_feature_id: featureId,
-      cos_feature_prev: featurePrev,
-      subtasks: subtasks.map(st => ({
-        ...st,
-        assigned_to_id: st.assigned_to_id ? Number(st.assigned_to_id) : 0,
-        estimated_hours: st.estimated_hours ? Number(st.estimated_hours) : 0,
-      }))
-    }).catch(console.error);
-    onClose();
+    const { ceo_priority: formCeoPriority, ...formRest } = form;
+    setSaving(true);
+    setSaveError('');
+    try {
+      await onSave({
+        ...formRest,
+        ...(isCeo ? { ceo_priority: formCeoPriority || null } : {}),
+        assigned_to_id: form.assigned_to_id ? Number(form.assigned_to_id) : 0,
+        reviewer_id: form.reviewer_id ? Number(form.reviewer_id) : 0,
+        project_id: form.project_id ? Number(form.project_id) : 0,
+        quarter_id: form.quarter_id ? Number(form.quarter_id) : 0,
+        estimated_hours: form.estimated_hours ? Number(form.estimated_hours) : 0,
+        parent_id: form.parent_id ? Number(form.parent_id) : 0,
+        description: form.description || '',
+        start_date: form.start_date || '',
+        deadline: form.deadline || '',
+        cos_objective_id: objectiveId,
+        cos_objective_prev: objectivePrev,
+        cos_feature_id: featureId,
+        cos_feature_prev: featurePrev,
+        subtasks: subtasks.map(({ ceo_priority: stCeoPrio, ...st }) => ({
+          ...st,
+          ...(isCeo && stCeoPrio ? { ceo_priority: stCeoPrio } : {}),
+          assigned_to_id: st.assigned_to_id ? Number(st.assigned_to_id) : 0,
+          estimated_hours: st.estimated_hours ? Number(st.estimated_hours) : 0,
+        }))
+      });
+      onClose();
+    } catch (err: any) {
+      setSaveError(err?.message || 'Failed to save task changes.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -5531,22 +5556,27 @@ function CreateEditTaskDialog({
               className="w-full text-xs"
             />
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <label className="text-[10px] font-bold text-text-secondary uppercase">Priority</label>
-              <select value={form.priority} onChange={e => setForm(f => ({ ...f, priority: e.target.value }))} className="w-full h-9 bg-background-secondary border border-border-subtle rounded-md px-2 text-[11px] text-text-primary outline-none">
-                {PRIORITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-              </select>
+          {(isCeo || isEdit) && (
+            <div className={isCeo && isEdit ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-1 gap-3'}>
+              {isCeo && (
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-text-secondary uppercase">Priority (CEO Only)</label>
+                  <select value={form.ceo_priority} onChange={e => setForm(f => ({ ...f, ceo_priority: e.target.value as any }))} className="w-full h-9 bg-background-secondary border border-border-subtle rounded-md px-2 text-[11px] text-text-primary outline-none">
+                    <option value="">None (Normal)</option>
+                    {PRIORITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </div>
+              )}
+              {isEdit && (
+                <div className="space-y-1.5">
+                  <label className="text-[10px] font-bold text-text-secondary uppercase">Status</label>
+                  <select value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="w-full h-9 bg-background-secondary border border-border-subtle rounded-md px-2 text-[11px] text-text-primary outline-none">
+                    {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                  </select>
+                </div>
+              )}
             </div>
-            {isEdit && (
-              <div className="space-y-1.5">
-                <label className="text-[10px] font-bold text-text-secondary uppercase">Status</label>
-                <select value={form.status} onChange={e => setForm(f => ({ ...f, status: e.target.value }))} className="w-full h-9 bg-background-secondary border border-border-subtle rounded-md px-2 text-[11px] text-text-primary outline-none">
-                  {STATUS_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </select>
-              </div>
-            )}
-          </div>
+          )}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <label className="text-[10px] font-bold text-text-secondary uppercase">Assignee</label>
@@ -5712,17 +5742,20 @@ function CreateEditTaskDialog({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-2">
-                      <div className="space-y-1">
-                        <label className="text-[9px] font-bold text-text-secondary uppercase">Priority</label>
-                        <select
-                          value={st.priority}
-                          onChange={e => updateSubtaskField(idx, 'priority', e.target.value)}
-                          className="w-full h-7 bg-background-secondary border border-border-subtle rounded px-1.5 text-[10px] text-text-primary outline-none"
-                        >
-                          {PRIORITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </select>
-                      </div>
+                    <div className={isCeo ? 'grid grid-cols-4 gap-2' : 'grid grid-cols-3 gap-2'}>
+                      {isCeo && (
+                        <div className="space-y-1">
+                          <label className="text-[9px] font-bold text-text-secondary uppercase">CEO Priority</label>
+                          <select
+                            value={st.ceo_priority || ''}
+                            onChange={e => updateSubtaskField(idx, 'ceo_priority', e.target.value)}
+                            className="w-full h-7 bg-background-secondary border border-border-subtle rounded px-1.5 text-[10px] text-text-primary outline-none"
+                          >
+                            <option value="">None</option>
+                            {PRIORITY_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                          </select>
+                        </div>
+                      )}
                       <div className="space-y-1">
                         <label className="text-[9px] font-bold text-text-secondary uppercase">Est. Hours</label>
                         <Input
@@ -5761,6 +5794,12 @@ function CreateEditTaskDialog({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {saveError && (
+            <div className="rounded-lg border border-accent-red/30 bg-accent-red/10 px-3 py-2 text-[11px] font-medium text-accent-red">
+              {saveError}
             </div>
           )}
 
@@ -5866,6 +5905,7 @@ function TransferDialog({
             <label className="text-[10px] font-bold text-text-secondary uppercase">Transfer Notes</label>
             <Textarea value={form.transfer_notes} onChange={e => setForm(f => ({ ...f, transfer_notes: e.target.value }))} rows={2} placeholder="Additional context..." className="text-[11px]" />
           </div>
+
           <DialogFooter className="pt-2">
             <button type="button" onClick={onClose} className="px-3 py-1.5 border border-border-subtle text-text-secondary hover:text-text-primary text-[10px] font-bold rounded transition-all">Cancel</button>
             <button type="submit" disabled={saving || !form.to_user_id || !form.reason.trim()} className="px-3 py-1.5 bg-accent-orange hover:bg-accent-orange-hover text-white text-[10px] font-bold rounded shadow transition-all flex items-center gap-1 disabled:opacity-50">
@@ -5997,7 +6037,7 @@ function PerformanceView({
                   </div>
                 </TableCell>
                 <TableCell>
-                  <span className={cn("px-1.5 py-0.5 rounded border text-[8px] font-extrabold uppercase", getPriorityColor(t.priority))}>{t.priority}</span>
+                  <PriorityBadge p={(t as any).ceo_priority} />
                 </TableCell>
                 <TableCell className="text-[11px] text-text-muted font-bold">{t.deadline || '—'}</TableCell>
               </TableRow>

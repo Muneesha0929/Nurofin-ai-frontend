@@ -31,6 +31,10 @@ export interface AvailabilityData {
   count: number;
 }
 
+let _cachedUsers: User[] | null = null;
+let _cachedAt = 0;
+let _inFlight: Promise<User[]> | null = null;
+
 export const usersService = {
   getAvailabilityToday: async (): Promise<Record<number, AvailabilityData>> => {
     const res = await fetch('/api/v1/users/availability/today', { headers: getHeaders() });
@@ -44,6 +48,7 @@ export const usersService = {
     const params = new URLSearchParams();
     if (role) params.append('role', role);
     if (department) params.append('department', department);
+    params.append('limit', '500');
     if (params.toString()) {
       url += `?${params.toString()}`;
     }
@@ -51,20 +56,34 @@ export const usersService = {
     const res = await fetch(url, { headers: getHeaders() });
     if (!res.ok) throw new Error('Failed to fetch users');
     const json = await res.json();
-    return (json.data || []).map((u: any) => ({
+    const mapped: User[] = (json.data || []).map((u: any) => ({
       id: u.id.toString(),
-      name: u.full_name || u.username,
+      name: u.full_name || u.username || u.email,
       email: u.email,
       username: u.username,
       role: u.role || 'Member',
       department: u.department,
-      avatar: u.profile_picture || `https://ui-avatars.com/api/?name=${u.full_name || u.username}`,
+      avatar: u.profile_picture || `https://ui-avatars.com/api/?name=${encodeURIComponent(u.full_name || u.username || 'U')}`,
       phone: u.phone,
       github: u.github,
       linkedin: u.linkedin,
       is_active: u.is_active,
       skills: [] // Added to conform to UserProfile type
     }));
+    if (!role && !department) {
+      _cachedUsers = mapped;
+      _cachedAt = Date.now();
+    }
+    return mapped;
+  },
+
+  getAllUsersCached: async (force = false): Promise<User[]> => {
+    if (!force && _cachedUsers && Date.now() - _cachedAt < 60_000) {
+      return _cachedUsers;
+    }
+    if (_inFlight) return _inFlight;
+    _inFlight = usersService.getUsers().finally(() => { _inFlight = null; });
+    return _inFlight;
   },
 
   createUser: async (userData: any): Promise<any> => {

@@ -50,9 +50,10 @@ export default function ClientLayout({
     const originalFetch = window.fetch;
     window.fetch = async (...args) => {
       const res = await originalFetch(...args);
-      if (res.status === 401 && !window.location.pathname.includes('/login')) {
+      const url = typeof args[0] === 'string' ? args[0] : (args[0] as Request)?.url || '';
+      if (res.status === 401 && url.includes('/api/v1/') && !window.location.pathname.includes('/login')) {
         localStorage.removeItem('auth_token');
-        window.location.href = '/login';
+        window.location.replace('/login');
       }
       return res;
     };
@@ -110,11 +111,9 @@ export default function ClientLayout({
         })
         .catch(() => {
           localStorage.removeItem('auth_token');
-          setCheckingAuth(false);
           router.replace('/login');
         });
     } else {
-      setCheckingAuth(false);
       router.replace('/login');
     }
   }, [isLoginPage, router, updateUserProfile]);

@@ -125,10 +125,10 @@ export function SmartSuggestionsDrawer({
       {deadlineDialog}
       {/* 1. OVERDUE SECTION (High Priority Attention) */}
       <div className={cn(
-        'rounded-2xl border p-4 transition-all shadow-xs',
+        'rounded-2xl border bg-background-secondary p-4 transition-all shadow-xs',
         overdueTasks.length > 0 
-          ? 'bg-accent-red/5 dark:bg-accent-red/10 border-accent-red/20' 
-          : 'bg-background-secondary border-border-subtle'
+          ? 'border-accent-red/30' 
+          : 'border-border-subtle'
       )}>
         <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
           <div className="flex items-center gap-2">

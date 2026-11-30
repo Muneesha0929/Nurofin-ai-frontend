@@ -33,6 +33,7 @@ import { meetingsService } from '@/services/meetings';
 import { Meeting, Project } from '@/types';
 import { today, isoDay } from './Widgets';
 import { TeammateUser } from './QuickAddTaskInput';
+import { PriorityBadge } from '@/components/timeline/PriorityChip';
 import { EditMeetingModal } from './EditMeetingModal';
 
 interface MyDayViewProps {
@@ -48,8 +49,33 @@ interface MyDayViewProps {
   onRefresh: () => void;
   onOpenMeetingModal: () => void;
   onCompleteTask: (taskId: number) => void;
+  onTaskPatched?: (taskId: number, patch: Partial<WCTask>) => void;
   prefillAssignee?: TeammateUser | null;
+  agendaFilter?: 'today' | 'scheduled' | 'all';
+  onAgendaFilterChange?: (mode: 'today' | 'scheduled' | 'all') => void;
 }
+
+const compareMyDayTasksChronological = (a: WCTask, b: WCTask) => {
+  const da = ((a.scheduled_date || a.deadline || '') as string).slice(0, 10) || '9999-12-31';
+  const db = ((b.scheduled_date || b.deadline || '') as string).slice(0, 10) || '9999-12-31';
+  if (da !== db) return da.localeCompare(db);
+
+  const sa = (a.scheduled_start_time || '').slice(0, 5);
+  const sb = (b.scheduled_start_time || '').slice(0, 5);
+  if (sa && !sb) return -1;
+  if (!sa && sb) return 1;
+  if (sa && sb && sa !== sb) return sa.localeCompare(sb);
+
+  const ea = (a.scheduled_end_time || '').slice(0, 5);
+  const eb = (b.scheduled_end_time || '').slice(0, 5);
+  if (ea && eb && ea !== eb) return ea.localeCompare(eb);
+
+  const prioRank: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+  const pa = prioRank[String((a as any).ceo_priority || '').toUpperCase()] ?? 99;
+  const pb = prioRank[String((b as any).ceo_priority || '').toUpperCase()] ?? 99;
+  if (pa !== pb) return pa - pb;
+  return Number(a.id) - Number(b.id);
+};
 
 export function MyDayView({
   allTasks,
@@ -64,8 +90,18 @@ export function MyDayView({
   onRefresh,
   onOpenMeetingModal,
   onCompleteTask,
-  prefillAssignee
+  onTaskPatched,
+  prefillAssignee,
+  agendaFilter,
+  onAgendaFilterChange,
 }: MyDayViewProps) {
+  const [internalAgendaFilter, setInternalAgendaFilter] = useState<'today' | 'scheduled' | 'all'>('today');
+  const effectiveAgendaFilter = agendaFilter ?? internalAgendaFilter;
+  const setAgendaView = (mode: 'today' | 'scheduled' | 'all') => {
+    setInternalAgendaFilter(mode);
+    onAgendaFilterChange?.(mode);
+  };
+
   const [completedExpanded, setCompletedExpanded] = useState(false);
   const [activeMenuTaskId, setActiveMenuTaskId] = useState<number | null>(null);
   const [activeMenuMeetingId, setActiveMenuMeetingId] = useState<string | number | null>(null);
@@ -73,6 +109,7 @@ export function MyDayView({
   const [rescheduleTaskId, setRescheduleTaskId] = useState<number | null>(null);
   const [completingTaskIds, setCompletingTaskIds] = useState<Set<number>>(new Set());
   const [timingTask, setTimingTask] = useState<WCTask | null>(null);
+  const [timingDate, setTimingDate] = useState('');
   const [timingStart, setTimingStart] = useState('10:00');
   const [timingEnd, setTimingEnd] = useState('11:00');
   const [isSavingTiming, setIsSavingTiming] = useState(false);
@@ -127,8 +164,34 @@ export function MyDayView({
     return isMine && isToday;
   });
 
-  const activeTasks = todaysTasks.filter(t => !isDone(t.status));
+  const activeTasks = todaysTasks.filter(t => !isDone(t.status)).sort(compareMyDayTasksChronological);
   const completedTasks = todaysTasks.filter(t => isDone(t.status));
+
+  // Deduplicated pool of all incomplete tasks assigned to the current user across all dates
+  const myAssignedTasksPool = React.useMemo(() => {
+    const map = new Map<number, WCTask>();
+    const combined = [...(allTasks || []), ...(tasks || [])];
+    for (const t of combined) {
+      if (!t || t.id === undefined || t.id === null || isDone(t.status)) continue;
+      const isMine = currentUserId
+        ? String(t.assigned_to_id) === String(currentUserId)
+        : true;
+      if (!isMine) continue;
+      if (!map.has(Number(t.id))) map.set(Number(t.id), t as WCTask);
+    }
+    return Array.from(map.values()).sort(compareMyDayTasksChronological);
+  }, [allTasks, tasks, currentUserId]);
+
+  const scheduledTasks = React.useMemo(
+    () => myAssignedTasksPool.filter(t => Boolean((t.scheduled_date || '').trim() || (t.scheduled_start_time || '').trim())),
+    [myAssignedTasksPool]
+  );
+
+  const displayedActiveTasks = React.useMemo(() => {
+    if (effectiveAgendaFilter === 'scheduled') return scheduledTasks;
+    if (effectiveAgendaFilter === 'all') return myAssignedTasksPool;
+    return activeTasks;
+  }, [effectiveAgendaFilter, activeTasks, scheduledTasks, myAssignedTasksPool]);
 
   const totalCount = todaysTasks.length + todaysMeetings.length;
   const doneCount = completedTasks.length + todaysMeetings.filter(m => m.status === 'completed').length;
@@ -214,12 +277,18 @@ export function MyDayView({
     }
   };
 
-  // Check if a specific time slot overlaps with another task or meeting for today
-  const getSlotOverlap = (startStr: string, endStr: string, currentTaskId?: number) => {
-    const startH = parseInt(startStr.split(':')[0], 10);
-    const endH = parseInt(endStr.split(':')[0], 10);
+  // Check if a specific time slot overlaps with another task or meeting on target date
+  const toMinutes = (hhmm: string) => {
+    const [h, m] = (hhmm || '09:00').split(':').map(n => parseInt(n, 10));
+    return (isNaN(h) ? 9 : h) * 60 + (isNaN(m) ? 0 : m);
+  };
 
-    // 1. Check other tasks for current user today (across all projects)
+  const getSlotOverlap = (startStr: string, endStr: string, currentTaskId?: number, targetDate?: string) => {
+    const startMin = toMinutes(startStr);
+    const endMin = toMinutes(endStr);
+    const checkDate = (targetDate || now).slice(0, 10);
+
+    // 1. Check other tasks for current user on target date (across all projects)
     const conflictingTask = (allTasks || tasks).find(t => {
       if (currentTaskId && Number(t.id) === Number(currentTaskId)) return false;
       if (t.status === 'completed' || t.status === 'done') return false;
@@ -227,41 +296,43 @@ export function MyDayView({
       if (!isMine) return false;
 
       const tDate = (t.scheduled_date || t.scheduledDate || t.deadline || t.dueDate || '')?.slice(0, 10);
-      if (tDate !== now) return false;
+      if (tDate !== checkDate) return false;
 
       const tStart = t.scheduled_start_time || t.scheduledStartTime;
       const tEnd = t.scheduled_end_time || t.scheduledEndTime;
       if (!tStart) return false;
 
-      const tStartH = parseInt(tStart.split(':')[0], 10);
-      const tEndH = tEnd ? parseInt(tEnd.split(':')[0], 10) : tStartH + 1;
+      const tStartMin = toMinutes(tStart);
+      const tEndMin = tEnd ? toMinutes(tEnd) : tStartMin + 60;
 
-      return startH < tEndH && endH > tStartH;
+      return startMin < tEndMin && endMin > tStartMin;
     });
 
     if (conflictingTask) {
       return { hasOverlap: true, title: conflictingTask.title, type: 'task' as const };
     }
 
-    // 2. Check today's meetings (across all projects)
-    const conflictingMeeting = todaysMeetings.find(m => {
-      if (m.status === 'completed' || m.status === 'cancelled') return false;
-      if (!m.time) return false;
-      const mStartH = parseInt(m.time.split(':')[0], 10);
-      const mEndH = m.end_time ? parseInt(m.end_time.split(':')[0], 10) : mStartH + 1;
+    // 2. Check today's meetings if scheduling on today's date
+    if (checkDate === now) {
+      const conflictingMeeting = todaysMeetings.find(m => {
+        if (m.status === 'completed' || m.status === 'cancelled') return false;
+        if (!m.time) return false;
+        const mStartMin = toMinutes(m.time);
+        const mEndMin = m.end_time ? toMinutes(m.end_time) : mStartMin + 60;
 
-      return startH < mEndH && endH > mStartH;
-    });
+        return startMin < mEndMin && endMin > mStartMin;
+      });
 
-    if (conflictingMeeting) {
-      return { hasOverlap: true, title: conflictingMeeting.title, type: 'meeting' as const };
+      if (conflictingMeeting) {
+        return { hasOverlap: true, title: conflictingMeeting.title, type: 'meeting' as const };
+      }
     }
 
     return { hasOverlap: false, title: '', type: 'task' as const };
   };
 
-  // Get all free 1-hour slots for today
-  const getFreeSlotsToday = (currentTaskId?: number) => {
+  // Get all free 1-hour slots for target date
+  const getFreeSlotsToday = (currentTaskId?: number, targetDate?: string) => {
     const standardSlots = [
       { label: '9 to 10', start: '09:00', end: '10:00' },
       { label: '10 to 11', start: '10:00', end: '11:00' },
@@ -275,35 +346,51 @@ export function MyDayView({
       { label: '6 to 7', start: '18:00', end: '19:00' },
     ];
 
-    return standardSlots.filter(s => !getSlotOverlap(s.start, s.end, currentTaskId).hasOverlap);
+    return standardSlots.filter(s => !getSlotOverlap(s.start, s.end, currentTaskId, targetDate).hasOverlap);
   };
 
-  // Handle Save Task Timing (e.g. 10:00 - 11:00)
-  const handleSaveTiming = async (newStart: string, newEnd: string) => {
+  // Handle Save Task Timing (e.g. 10:00 - 11:00) + optional planned day update
+  const handleSaveTiming = async (newStart: string, newEnd: string, forceAllowOverlap = false) => {
     if (!timingTask) return;
-    const overlap = getSlotOverlap(newStart, newEnd, timingTask.id);
-    if (overlap.hasOverlap) {
+    if (!newStart || !newEnd || newEnd <= newStart) {
+      alert('End time must be after start time.');
+      return;
+    }
+    const targetDate = timingDate || (timingTask.scheduled_date || timingTask.deadline || now).slice(0, 10);
+    const overlap = getSlotOverlap(newStart, newEnd, timingTask.id, targetDate);
+    if (overlap.hasOverlap && !forceAllowOverlap) {
       alert(`Cannot schedule: "${overlap.title}" (${overlap.type === 'meeting' ? 'Meeting' : 'Task'}) is already scheduled at this time.`);
       return;
     }
+    const targetTask = timingTask;
+    const patchPayload = {
+      scheduled_date: targetDate,
+      ...(targetTask.deadline ? {} : { deadline: targetDate }),
+      scheduled_start_time: newStart,
+      scheduled_end_time: newEnd,
+    };
+    onTaskPatched?.(Number(targetTask.id), patchPayload);
+    setTimingTask(null);
     setIsSavingTiming(true);
     try {
-      const realIssueId = (timingTask as any).issue_id ?? (timingTask.id < 0 ? Math.abs(timingTask.id) : null);
-      if (realIssueId && timingTask.id < 0) {
+      const realIssueId = (targetTask as any).issue_id ?? (targetTask.id < 0 ? Math.abs(targetTask.id) : null);
+      if (realIssueId && targetTask.id < 0) {
         await issuesService.updateIssue(realIssueId, {
-          scheduled_date: now,
+          scheduled_date: targetDate,
           scheduled_start_time: newStart,
           scheduled_end_time: newEnd,
         } as any);
       } else {
-        await workcenterService.updateTask(timingTask.id, {
-          scheduled_start_time: newStart,
-          scheduled_end_time: newEnd,
-        });
+        await workcenterService.updateTask(targetTask.id, patchPayload);
       }
-      setTimingTask(null);
       onRefresh();
     } catch (err: any) {
+      onTaskPatched?.(Number(targetTask.id), {
+        scheduled_date: targetTask.scheduled_date ?? null,
+        scheduled_start_time: targetTask.scheduled_start_time ?? null,
+        scheduled_end_time: targetTask.scheduled_end_time ?? null,
+        deadline: targetTask.deadline ?? null,
+      });
       alert(err?.message || 'Failed to update task timing.');
     } finally {
       setIsSavingTiming(false);
@@ -313,20 +400,25 @@ export function MyDayView({
   // Handle Clear Task Timing
   const handleClearTiming = async () => {
     if (!timingTask) return;
+    const targetTask = timingTask;
     setIsSavingTiming(true);
     try {
-      const realIssueId = (timingTask as any).issue_id ?? (timingTask.id < 0 ? Math.abs(timingTask.id) : null);
-      if (realIssueId && timingTask.id < 0) {
+      const realIssueId = (targetTask as any).issue_id ?? (targetTask.id < 0 ? Math.abs(targetTask.id) : null);
+      if (realIssueId && targetTask.id < 0) {
         await issuesService.updateIssue(realIssueId, {
           scheduled_start_time: '',
           scheduled_end_time: '',
         } as any);
       } else {
-        await workcenterService.updateTask(timingTask.id, {
+        await workcenterService.updateTask(targetTask.id, {
           scheduled_start_time: '',
           scheduled_end_time: '',
         } as any);
       }
+      onTaskPatched?.(Number(targetTask.id), {
+        scheduled_start_time: null,
+        scheduled_end_time: null,
+      });
       setTimingTask(null);
       onRefresh();
     } catch (err: any) {
@@ -753,13 +845,44 @@ export function MyDayView({
         </div>
       )}
 
-      {/* TODAY'S TASKS */}
+      {/* TASKS AGENDA (Today / Scheduled / All Assigned, chronological with time ranges) */}
       <div className="space-y-2.5">
-        <div className="flex items-center justify-between text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
-          <span className="flex items-center gap-1.5">
-            <CheckCircle2 size={13} className="text-accent-blue" />
-            <span>Today&apos;s Focus Tasks ({activeTasks.length})</span>
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
+          <div className="inline-flex items-center gap-1 bg-background-secondary p-1 rounded-xl border border-border-subtle normal-case">
+            <button
+              type="button"
+              onClick={() => setAgendaView('today')}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                effectiveAgendaFilter === 'today' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <CheckCircle2 size={12} />
+              <span>Today&apos;s Focus ({activeTasks.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgendaView('scheduled')}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                effectiveAgendaFilter === 'scheduled' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <CalendarClock size={12} />
+              <span>Scheduled Tasks ({scheduledTasks.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAgendaView('all')}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                effectiveAgendaFilter === 'all' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <Clock size={12} />
+              <span>All Assigned ({myAssignedTasksPool.length})</span>
+            </button>
+          </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -769,22 +892,28 @@ export function MyDayView({
               <Plus size={12} /> Add Task
             </button>
             <span className="text-[11px] font-normal text-text-secondary normal-case hidden sm:inline">
-              • Click checkbox to complete
+              • Chronological · Click circle to complete
             </span>
           </div>
         </div>
 
-        {activeTasks.length === 0 ? (
+        {displayedActiveTasks.length === 0 ? (
           <div className="p-8 text-center bg-background-secondary/40 border border-dashed border-border-subtle rounded-2xl">
             <Sparkles size={24} className="mx-auto text-accent-blue mb-2 opacity-80" />
-            <h3 className="text-sm font-bold text-text-primary">No tasks due today</h3>
+            <h3 className="text-sm font-bold text-text-primary">
+              {effectiveAgendaFilter === 'scheduled'
+                ? 'No scheduled tasks yet'
+                : effectiveAgendaFilter === 'all'
+                  ? 'No incomplete tasks assigned to you'
+                  : 'No tasks due today'}
+            </h3>
             <p className="text-xs text-text-secondary mt-1 max-w-sm mx-auto">
-              Use the bar at the bottom to add your first task, or pull suggested items from the right.
+              Use &ldquo;Plan My Day&rdquo; above or click &ldquo;Add Task&rdquo; to schedule tasks with time ranges.
             </p>
           </div>
         ) : (
           <div className="space-y-2">
-            {activeTasks.map(t => {
+            {displayedActiveTasks.map(t => {
               const pName = t.project_name || projects?.find(p => Number(p.id) === Number(t.project_id))?.name;
               const parentTitle = t.parent_title || allTasks?.find(p => Number(p.id) === Number(t.parent_id))?.title;
               const hasProject = Boolean(pName);
@@ -826,7 +955,7 @@ export function MyDayView({
                           type="button"
                           onClick={() => onOpenTaskPanel(t)}
                           className={cn(
-                            "text-[13.5px] font-semibold text-text-primary hover:text-accent-blue text-left transition-all truncate cursor-pointer",
+                            "text-[13.5px] font-semibold text-text-primary hover:text-accent-blue text-left transition-all whitespace-normal break-words cursor-pointer",
                             isCompleting && "line-through text-text-secondary/60 opacity-60"
                           )}
                         >
@@ -840,12 +969,8 @@ export function MyDayView({
                           </span>
                         )}
 
-                        {/* Priority Pill */}
-                        {['high', 'critical'].includes(t.priority?.toLowerCase()) && (
-                          <span className="text-[9.5px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-accent-red/10 text-accent-red border border-accent-red/20">
-                            {t.priority}
-                          </span>
-                        )}
+                        {/* CEO Priority Pill (only P1/P2/P3 assigned by CEO) */}
+                        <PriorityBadge p={(t as any).ceo_priority} />
                       </div>
 
                       {/* Context Badges: Project, Parent Subtask, Assignee, Timing */}
@@ -878,33 +1003,44 @@ export function MyDayView({
                           <span className="truncate max-w-[140px] sm:max-w-none">{isAssignedToMe ? `Assigned: Myself (@${currentUserName || 'me'})` : `Assigned: @${assigneeName || 'Teammate'}`}</span>
                         </span>
 
-                        {/* Deadline badge */}
+                        {/* Planned / Deadline date badge */}
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-text-secondary">
                           <Calendar size={11} className="text-accent-blue" />
-                          <span>{t.scheduled_date && t.scheduled_date !== now ? t.scheduled_date : 'Today'}</span>
+                          <span>
+                            {(() => {
+                              const d = (t.scheduled_date || t.deadline || '').slice(0, 10);
+                              if (!d) return 'Unscheduled';
+                              if (d === now) return 'Today';
+                              if (d === tomorrowDate) return 'Tomorrow';
+                              return d;
+                            })()}
+                          </span>
                         </span>
 
-                        {/* Interactive Task Timing Badge (e.g. 10:00 - 11:00) */}
+                        {/* Interactive Task Timing Badge (e.g. 10:00 – 11:00) */}
                         <button
                           type="button"
                           onClick={() => {
                             setTimingTask(t);
-                            setTimingStart(t.scheduled_start_time || '10:00');
-                            setTimingEnd(t.scheduled_end_time || '11:00');
+                            setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
+                            setTimingStart((t.scheduled_start_time || '10:00').slice(0, 5));
+                            setTimingEnd((t.scheduled_end_time || '11:00').slice(0, 5));
                           }}
                           className={cn(
-                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-semibold text-xs transition-all cursor-pointer",
+                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-semibold text-xs transition-all cursor-pointer font-mono",
                             t.scheduled_start_time && t.scheduled_end_time
                               ? "bg-accent-blue/15 text-accent-blue border border-accent-blue/30 hover:bg-accent-blue/25"
-                              : "bg-background-primary border border-border-subtle hover:border-accent-blue/40 text-text-secondary hover:text-text-primary"
+                              : "bg-background-primary border border-border-subtle hover:border-accent-blue/40 text-text-secondary hover:text-text-primary font-sans"
                           )}
-                          title="Update task scheduled timing"
+                          title="Update task scheduled day & timing"
                         >
                           <Clock size={11} className="text-accent-blue stroke-[2.5]" />
                           <span>
                             {t.scheduled_start_time && t.scheduled_end_time
-                              ? `${t.scheduled_start_time} - ${t.scheduled_end_time}`
-                              : 'Set Time (e.g. 10 to 11)'}
+                              ? `${t.scheduled_start_time.slice(0, 5)} – ${t.scheduled_end_time.slice(0, 5)}`
+                              : t.scheduled_start_time
+                                ? t.scheduled_start_time.slice(0, 5)
+                                : 'Set Time (e.g. 10 to 11)'}
                           </span>
                         </button>
                       </div>
@@ -936,8 +1072,9 @@ export function MyDayView({
                           type="button"
                           onClick={() => {
                             setTimingTask(t);
-                            setTimingStart(t.scheduled_start_time || '09:00');
-                            setTimingEnd(t.scheduled_end_time || '10:00');
+                            setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
+                            setTimingStart((t.scheduled_start_time || '09:00').slice(0, 5));
+                            setTimingEnd((t.scheduled_end_time || '10:00').slice(0, 5));
                             setActiveMenuTaskId(null);
                           }}
                           className="w-full text-left px-2.5 py-1.5 text-xs text-text-primary hover:bg-accent-blue/10 hover:text-accent-blue rounded-lg transition-colors cursor-pointer flex items-center gap-1.5"
@@ -1055,10 +1192,11 @@ export function MyDayView({
         </div>
       )}
 
-      {/* TASK TIMING MODAL (Supports presets like 9 to 10, 10 to 11, etc. and custom hours) */}
+      {/* TASK TIMING MODAL (Supports planned date, presets like 9 to 10, 10 to 11, etc. and custom hours) */}
       {timingTask && isMounted && (() => {
-        const overlap = getSlotOverlap(timingStart, timingEnd, timingTask.id);
-        const freeSlots = getFreeSlotsToday(timingTask.id);
+        const effTargetDate = timingDate || (timingTask.scheduled_date || timingTask.deadline || now).slice(0, 10);
+        const overlap = getSlotOverlap(timingStart, timingEnd, timingTask.id, effTargetDate);
+        const freeSlots = getFreeSlotsToday(timingTask.id, effTargetDate);
 
         const modalEl = (
           <div className="fixed inset-0 z-[10050] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-in fade-in duration-150">
@@ -1138,7 +1276,7 @@ export function MyDayView({
                     { label: '5 to 6', start: '17:00', end: '18:00' },
                   ].map(slot => {
                     const isCurrent = timingStart === slot.start && timingEnd === slot.end;
-                    const slotOverlap = getSlotOverlap(slot.start, slot.end, timingTask.id);
+                    const slotOverlap = getSlotOverlap(slot.start, slot.end, timingTask.id, effTargetDate);
                     return (
                       <button
                         key={slot.label}
@@ -1168,9 +1306,18 @@ export function MyDayView({
                 </div>
               </div>
 
-              {/* Custom Time Selector */}
-              <div className="space-y-1.5 pt-2 border-t border-border-subtle/50">
-                <label className="text-[10px] font-bold text-text-secondary uppercase tracking-wider">
+              {/* Planned Date + Custom Time Selector */}
+              <div className="space-y-2 pt-2 border-t border-border-subtle/50">
+                <div>
+                  <span className="text-[10px] font-bold text-text-secondary uppercase tracking-wider block mb-1">Planned Date</span>
+                  <input
+                    type="date"
+                    value={effTargetDate}
+                    onChange={e => setTimingDate(e.target.value || now)}
+                    className="w-full h-9 bg-background-primary border border-border-subtle rounded-lg px-2 text-xs text-text-primary focus:border-accent-blue outline-none"
+                  />
+                </div>
+                <label className="text-[10px] font-bold text-text-secondary uppercase tracking-wider block">
                   Or Custom Start & End Time
                 </label>
                 <div className="grid grid-cols-2 gap-2">
@@ -1215,6 +1362,16 @@ export function MyDayView({
                   >
                     Cancel
                   </button>
+                  {overlap.hasOverlap && (
+                    <button
+                      type="button"
+                      onClick={() => handleSaveTiming(timingStart, timingEnd, true)}
+                      disabled={isSavingTiming}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 cursor-pointer"
+                    >
+                      Schedule Anyway
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleSaveTiming(timingStart, timingEnd)}

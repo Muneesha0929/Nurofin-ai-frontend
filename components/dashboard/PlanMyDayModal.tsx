@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X,
   Sun,
@@ -10,14 +10,24 @@ import {
   AlertTriangle,
   Bell,
   Calendar,
+  CalendarClock,
+  ListTodo,
   Loader2,
   Flag,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
+  ArrowLeft,
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { WCTask, workcenterService } from '@/services/workcenter';
 import { issuesService } from '@/services/issues';
+import { departmentTargetsService } from '@/services/departmentTargets';
+import type { PriorityItem } from '@/services/timeline';
+import { useStore } from '@/lib/store';
+import { canSetPriority } from '@/components/timeline/PriorityChip';
 import { Meeting } from '@/types';
-import { today } from './Widgets';
+import { today, isoDay } from './Widgets';
 import { CompleteTaskModal } from '@/components/CompleteTaskModal';
 
 export interface PriorityRankInfo {
@@ -32,9 +42,13 @@ interface PlanMyDayModalProps {
   overdueTasks: WCTask[];
   allAssignedTasks?: WCTask[];
   priorityRanks?: Record<number, PriorityRankInfo>;
+  ceoPriorities?: PriorityItem[];
+  hodDeptIds?: number[];
   todayTasks: WCTask[];
   todayMeetings: Meeting[];
   onRefresh: () => void;
+  onTaskPatched?: (taskId: number, patch: Partial<WCTask>) => void;
+  onDonePlanning?: () => void;
   currentUserId?: string;
 }
 
@@ -50,32 +64,93 @@ const SLOTS = [
   { label: '17:00 – 18:00', start: '17:00', end: '18:00' },
 ];
 
-const getTaskPriorityMeta = (t: WCTask, priorityRanks?: Record<number, PriorityRankInfo>) => {
+const CEO_PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+const CEO_PRIO_CLS: Record<string, string> = {
+  P1: 'bg-accent-red/15 text-accent-red border-accent-red/30',
+  P2: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30',
+  P3: 'bg-accent-blue/15 text-accent-blue border-accent-blue/30',
+};
+
+const getTaskPriorityMeta = (
+  t: WCTask,
+  priorityRanks?: Record<number, PriorityRankInfo>,
+  priorityTasksById?: Map<number, PriorityItem>
+) => {
   const mapped = priorityRanks?.[Number(t.id)];
-  if (mapped) {
-    const cls =
-      mapped.rank === 1
-        ? 'bg-accent-red/15 text-accent-red border-accent-red/30'
-        : mapped.rank === 2
-          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
-          : 'bg-accent-blue/15 text-accent-blue border-accent-blue/30';
+  if (mapped && CEO_PRIO_RANK[mapped.label]) {
+    const cls = CEO_PRIO_CLS[mapped.label] || CEO_PRIO_CLS.P3;
     return { isPrioritySection: true, rank: mapped.rank, label: mapped.label, cls, objectiveTitle: mapped.objectiveTitle };
   }
-  const v = String(t.priority || 'medium').toLowerCase();
-  if (v === 'critical') {
-    return { isPrioritySection: true, rank: 1, label: 'P1', cls: 'bg-accent-red/15 text-accent-red border-accent-red/30', objectiveTitle: undefined };
+  const directCeo = String((t as any).ceo_priority || '').trim().toUpperCase();
+  if (CEO_PRIO_RANK[directCeo]) {
+    return {
+      isPrioritySection: true,
+      rank: CEO_PRIO_RANK[directCeo],
+      label: directCeo,
+      cls: CEO_PRIO_CLS[directCeo],
+      objectiveTitle: undefined,
+    };
   }
-  if (v === 'high') {
-    return { isPrioritySection: true, rank: 2, label: 'P2', cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30', objectiveTitle: undefined };
+  const pi = priorityTasksById?.get(Number(t.id));
+  if (pi && CEO_PRIO_RANK[pi.priority]) {
+    return {
+      isPrioritySection: true,
+      rank: CEO_PRIO_RANK[pi.priority],
+      label: pi.priority,
+      cls: CEO_PRIO_CLS[pi.priority],
+      objectiveTitle: undefined,
+    };
   }
   return {
     isPrioritySection: false,
-    rank: v === 'medium' ? 50 : 60,
-    label: v === 'medium' ? 'Normal' : 'Low',
-    cls: 'bg-background-secondary text-text-secondary border-border-subtle',
+    rank: 99,
+    label: '',
+    cls: '',
     objectiveTitle: undefined,
   };
 };
+
+const formatTimeRange = (start?: string | null, end?: string | null) => {
+  if (!start) return null;
+  const s = start.slice(0, 5);
+  const e = end ? end.slice(0, 5) : '';
+  return e ? `${s} – ${e}` : s;
+};
+
+type LocalScheduleMap = Record<number, { date: string; start: string; end: string }>;
+
+function effectiveScheduleOf(t: WCTask, local: LocalScheduleMap) {
+  const l = local[Number(t.id)];
+  const date = (l?.date || t.scheduled_date || t.deadline || '').slice(0, 10);
+  const scheduledDateOnly = (l?.date || t.scheduled_date || '').slice(0, 10);
+  const start = l?.start ?? t.scheduled_start_time ?? '';
+  const end = l?.end ?? t.scheduled_end_time ?? '';
+  return { date, scheduledDateOnly, start, end };
+}
+
+function compareChronological(
+  a: WCTask,
+  b: WCTask,
+  local: LocalScheduleMap,
+  priorityRanks?: Record<number, PriorityRankInfo>,
+  priorityTasksById?: Map<number, PriorityItem>
+) {
+  const sa = effectiveScheduleOf(a, local);
+  const sb = effectiveScheduleOf(b, local);
+  const da = sa.date || '9999-12-31';
+  const db = sb.date || '9999-12-31';
+  if (da !== db) return da.localeCompare(db);
+
+  if (sa.start && !sb.start) return -1;
+  if (!sa.start && sb.start) return 1;
+  if (sa.start && sb.start && sa.start !== sb.start) return sa.start.localeCompare(sb.start);
+  if (sa.end && sb.end && sa.end !== sb.end) return sa.end.localeCompare(sb.end);
+
+  const ra = getTaskPriorityMeta(a, priorityRanks, priorityTasksById).rank;
+  const rb = getTaskPriorityMeta(b, priorityRanks, priorityTasksById).rank;
+  if (ra !== rb) return ra - rb;
+  return Number(a.id) - Number(b.id);
+}
 
 export function PlanMyDayModal({
   isOpen,
@@ -83,18 +158,44 @@ export function PlanMyDayModal({
   overdueTasks = [],
   allAssignedTasks = [],
   priorityRanks,
+  ceoPriorities = [],
+  hodDeptIds = [],
   todayTasks = [],
   todayMeetings = [],
   onRefresh,
+  onTaskPatched,
+  onDonePlanning,
   currentUserId,
 }: PlanMyDayModalProps) {
   const now = today();
+  const tomorrow = useMemo(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return isoDay(d);
+  }, []);
+
+  const { userProfile } = useStore();
+  const isCeo = canSetPriority(userProfile);
+  const canManageObjective = (deptId?: number) => {
+    const role = String(userProfile?.role || '').toLowerCase();
+    if (['ceo', 'super_admin', 'director', 'admin'].includes(role) || String(userProfile?.id) === '1') return true;
+    return deptId != null && hodDeptIds.includes(Number(deptId));
+  };
+
+  const [activeTab, setActiveTab] = useState<'plan' | 'scheduled' | 'all'>('plan');
+  const [doneBanner, setDoneBanner] = useState(false);
+
   const [completingTask, setCompletingTask] = useState<WCTask | null>(null);
   const [extendedTime, setExtendedTime] = useState('');
   const [completedLocally, setCompletedLocally] = useState<Set<number>>(new Set());
-  const [scheduledLocally, setScheduledLocally] = useState<Record<number, { start: string; end: string }>>({});
+  const [scheduledLocally, setScheduledLocally] = useState<LocalScheduleMap>({});
+  const [scheduledObjIdsLocally, setScheduledObjIdsLocally] = useState<Set<number>>(new Set());
+  const [completedObjIdsLocally, setCompletedObjIdsLocally] = useState<Set<number>>(new Set());
+  const [createdTasksLocally, setCreatedTasksLocally] = useState<WCTask[]>([]);
   const [busyTaskId, setBusyTaskId] = useState<number | null>(null);
   const [schedulingTask, setSchedulingTask] = useState<WCTask | null>(null);
+  const [schedulingObjective, setSchedulingObjective] = useState<PriorityItem | null>(null);
+  const [slotDate, setSlotDate] = useState(now);
   const [slotStart, setSlotStart] = useState('09:00');
   const [slotEnd, setSlotEnd] = useState('10:00');
   const [p1Warning, setP1Warning] = useState<string | null>(null);
@@ -103,15 +204,32 @@ export function PlanMyDayModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [remindedIds, setRemindedIds] = useState<Set<number>>(new Set());
 
+  // Draggable + Resizable dialog state so full task titles are always easy to read
+  const [dragPos, setDragPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [boxSize, setBoxSize] = useState<{ w: number | null; h: number | null }>({ w: null, h: null });
+  const [isExpanded, setIsExpanded] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const dragState = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const resizeState = useRef<{ axis: 'x' | 'y' | 'xy'; startX: number; startY: number; origW: number; origH: number } | null>(null);
+
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;
+    setActiveTab('plan');
+    setDoneBanner(false);
     setP1Warning(null);
     setPendingDoTodayTask(null);
     setSchedulingTask(null);
+    setSchedulingObjective(null);
     setConfirmCloseWarning(false);
     setActionError(null);
     setCompletedLocally(new Set());
     setScheduledLocally({});
+    setScheduledObjIdsLocally(new Set());
+    setCompletedObjIdsLocally(new Set());
+    setCreatedTasksLocally([]);
+    setDragPos({ x: 0, y: 0 });
+    setBoxSize({ w: null, h: null });
+    setIsExpanded(false);
     try {
       const saved = localStorage.getItem(`nurofin-pmd-remind:${currentUserId || 'me'}:${now}`);
       if (saved) setRemindedIds(new Set(JSON.parse(saved)));
@@ -121,104 +239,246 @@ export function PlanMyDayModal({
     }
   }, [isOpen, currentUserId, now]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onMove = (e: MouseEvent) => {
+      if (dragState.current) {
+        const dx = e.clientX - dragState.current.startX;
+        const dy = e.clientY - dragState.current.startY;
+        const maxX = Math.max(120, Math.floor(window.innerWidth * 0.42));
+        const maxY = Math.max(80, Math.floor(window.innerHeight * 0.38));
+        setDragPos({
+          x: Math.max(-maxX, Math.min(maxX, dragState.current.origX + dx)),
+          y: Math.max(-maxY, Math.min(maxY, dragState.current.origY + dy)),
+        });
+      } else if (resizeState.current) {
+        const { axis, startX, startY, origW, origH } = resizeState.current;
+        const nextW = axis === 'y' ? origW : Math.max(460, Math.min(window.innerWidth - 24, origW + (e.clientX - startX)));
+        const nextH = axis === 'x' ? origH : Math.max(360, Math.min(window.innerHeight - 24, origH + (e.clientY - startY)));
+        setBoxSize({ w: nextW, h: nextH });
+        setIsExpanded(false);
+      }
+    };
+    const onUp = () => {
+      dragState.current = null;
+      resizeState.current = null;
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [isOpen]);
+
+  const startDrag = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    e.preventDefault();
+    dragState.current = { startX: e.clientX, startY: e.clientY, origX: dragPos.x, origY: dragPos.y };
+  };
+
+  const startResize = (axis: 'x' | 'y' | 'xy') => (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = dialogRef.current?.getBoundingClientRect();
+    resizeState.current = {
+      axis,
+      startX: e.clientX,
+      startY: e.clientY,
+      origW: rect ? rect.width : 780,
+      origH: rect ? rect.height : Math.round(window.innerHeight * 0.85),
+    };
+  };
+
   const isDone = (status?: string) =>
     ['completed', 'done', 'resolved', 'closed'].includes(String(status || '').toLowerCase());
 
-  // Combine all active tasks assigned to this user across departments/projects
+  const priorityTasksById = useMemo(() => {
+    const m = new Map<number, PriorityItem>();
+    for (const pi of ceoPriorities || []) {
+      if ((pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0)) && pi.status !== 'done' && pi.status !== 'completed') {
+        m.set(Number(pi.task_id), pi);
+      }
+    }
+    return m;
+  }, [ceoPriorities]);
+
+  // Combine all active tasks assigned to this user (plus unassigned CEO-prioritized tasks)
   const myPlanningPool = useMemo(() => {
     const map = new Map<number, WCTask>();
-    const combined = [...(allAssignedTasks || []), ...(overdueTasks || []), ...(todayTasks || [])];
+    const combined = [...createdTasksLocally, ...(allAssignedTasks || []), ...(overdueTasks || []), ...(todayTasks || [])];
     for (const t of combined) {
       if (!t || t.id === undefined || t.id === null || isDone(t.status)) continue;
       if (completedLocally.has(Number(t.id))) continue;
-      if (currentUserId && String(t.assigned_to_id) !== String(currentUserId)) continue;
+      const meta = getTaskPriorityMeta(t, priorityRanks, priorityTasksById);
+      const isMine = !currentUserId || String(t.assigned_to_id) === String(currentUserId);
+      const isUnassignedPriority = !t.assigned_to_id && meta.isPrioritySection;
+      if (!isMine && !isUnassignedPriority) continue;
       if (!map.has(Number(t.id))) map.set(Number(t.id), t);
     }
-    return Array.from(map.values());
-  }, [allAssignedTasks, overdueTasks, todayTasks, currentUserId, completedLocally]);
 
-  // Split into: 1) Actual Priority Tasks (P1, P2, P3...)  2) Yesterday's / Other Assigned Tasks
+    // Ensure every CEO priority task from /priorities/mine appears even if absent from task list
+    for (const [tid, pi] of priorityTasksById.entries()) {
+      if (completedLocally.has(tid) || map.has(tid)) continue;
+      map.set(tid, {
+        id: tid,
+        title: pi.title,
+        description: null,
+        status: pi.status || 'todo',
+        priority: 'medium',
+        ceo_priority: pi.priority,
+        deadline: pi.deadline,
+        scheduled_date: null,
+        scheduled_start_time: null,
+        scheduled_end_time: null,
+        assigned_to_id: pi.owner?.id ?? null,
+        assigned_to_name: pi.owner?.name ?? null,
+        project_id: null,
+        project_name: pi.department?.name || null,
+        parent_id: null,
+        quarter_id: null,
+        subtasks: [],
+      } as any);
+    }
+    return Array.from(map.values());
+  }, [createdTasksLocally, allAssignedTasks, overdueTasks, todayTasks, currentUserId, completedLocally, priorityRanks, priorityTasksById]);
+
+  // Split into: 1) CEO Priority Tasks (P1, P2, P3)  2) Normal Assigned Tasks
   const { priorityTasks, otherTasks } = useMemo(() => {
     const prios: Array<{ task: WCTask; meta: ReturnType<typeof getTaskPriorityMeta> }> = [];
     const others: Array<{ task: WCTask; meta: ReturnType<typeof getTaskPriorityMeta> }> = [];
 
     for (const t of myPlanningPool) {
-      const meta = getTaskPriorityMeta(t, priorityRanks);
+      const meta = getTaskPriorityMeta(t, priorityRanks, priorityTasksById);
       if (meta.isPrioritySection) prios.push({ task: t, meta });
       else others.push({ task: t, meta });
     }
 
     prios.sort((a, b) => {
       if (a.meta.rank !== b.meta.rank) return a.meta.rank - b.meta.rank;
-      return String(a.task.deadline || '9999').localeCompare(String(b.task.deadline || '9999'));
+      return compareChronological(a.task, b.task, scheduledLocally, priorityRanks, priorityTasksById);
     });
 
-    // Show yesterday's / recently assigned or overdue tasks at top of Other Tasks
-    others.sort((a, b) => {
-      const da = String(a.task.scheduled_date || a.task.deadline || a.task.created_at || '9999').slice(0, 10);
-      const db = String(b.task.scheduled_date || b.task.deadline || b.task.created_at || '9999').slice(0, 10);
-      return db.localeCompare(da);
-    });
+    others.sort((a, b) => compareChronological(a.task, b.task, scheduledLocally, priorityRanks, priorityTasksById));
 
     return { priorityTasks: prios, otherTasks: others };
-  }, [myPlanningPool, priorityRanks]);
+  }, [myPlanningPool, priorityRanks, priorityTasksById, scheduledLocally]);
 
-  // Any P1/P2/P3 priority task not yet scheduled for today and not completed
+  // CEO Priority Objectives/Sub-objectives that do not yet have any linked task in myPlanningPool
+  const unlinkedPriorityObjectives = useMemo(() => {
+    return (ceoPriorities || [])
+      .filter(pi => {
+        if (!pi || pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0)) return false;
+        if (!CEO_PRIO_RANK[pi.priority] || pi.status === 'done' || pi.status === 'completed') return false;
+        if (scheduledObjIdsLocally.has(pi.objective_id) || completedObjIdsLocally.has(pi.objective_id)) return false;
+        const matchedTaskExists = priorityTasks.some(({ meta }) =>
+          Boolean(meta.objectiveTitle && (meta.objectiveTitle === pi.full_code || meta.objectiveTitle.includes(pi.full_code || pi.title)))
+        );
+        return !matchedTaskExists;
+      })
+      .sort((a, b) => (CEO_PRIO_RANK[a.priority] ?? 9) - (CEO_PRIO_RANK[b.priority] ?? 9));
+  }, [ceoPriorities, priorityTasks, scheduledObjIdsLocally, completedObjIdsLocally]);
+
+  // Scheduled tasks (have explicit scheduled_date or scheduled_start_time), sorted chronologically
+  const scheduledChronological = useMemo(() => {
+    return myPlanningPool
+      .filter(t => {
+        const eff = effectiveScheduleOf(t, scheduledLocally);
+        return Boolean(eff.scheduledDateOnly || eff.start);
+      })
+      .sort((a, b) => compareChronological(a, b, scheduledLocally, priorityRanks, priorityTasksById))
+      .map(task => ({ task, meta: getTaskPriorityMeta(task, priorityRanks, priorityTasksById) }));
+  }, [myPlanningPool, scheduledLocally, priorityRanks, priorityTasksById]);
+
+  // All tasks assigned to the user, sorted chronologically with time ranges
+  const allAssignedChronological = useMemo(() => {
+    return [...myPlanningPool]
+      .sort((a, b) => compareChronological(a, b, scheduledLocally, priorityRanks, priorityTasksById))
+      .map(task => ({ task, meta: getTaskPriorityMeta(task, priorityRanks, priorityTasksById) }));
+  }, [myPlanningPool, scheduledLocally, priorityRanks, priorityTasksById]);
+
+  // Any P1/P2/P3 priority task not yet given a time slot (or planned for a future date) and not completed
   const unplannedPriorityTasks = useMemo(() => {
     return priorityTasks.filter(({ task }) => {
-      const d = String(task.scheduled_date || task.deadline || '').slice(0, 10);
-      return d !== now && !scheduledLocally[Number(task.id)];
+      const eff = effectiveScheduleOf(task, scheduledLocally);
+      const hasTimeSlot = Boolean(scheduledLocally[Number(task.id)] || eff.start);
+      const isPlannedFuture = Boolean(eff.scheduledDateOnly && eff.scheduledDateOnly > now);
+      return !hasTimeSlot && !isPlannedFuture;
     });
   }, [priorityTasks, now, scheduledLocally]);
 
-  const checkOverlap = (startStr: string, endStr: string, ignoreTaskId?: number) => {
-    const sH = parseInt(startStr.split(':')[0] || '9', 10);
-    const eH = parseInt(endStr.split(':')[0] || '10', 10);
+  const toMinutes = (hhmm: string) => {
+    const [h, m] = (hhmm || '09:00').split(':').map(n => parseInt(n, 10));
+    return (isNaN(h) ? 9 : h) * 60 + (isNaN(m) ? 0 : m);
+  };
 
-    const taskConflict = (todayTasks || []).find(t => {
-      if (ignoreTaskId && Number(t.id) === Number(ignoreTaskId)) return false;
-      if (isDone(t.status) || completedLocally.has(Number(t.id))) return false;
-      const tDate = String(t.scheduled_date || t.deadline || '').slice(0, 10);
-      if (tDate !== now) return false;
-      const localSlot = scheduledLocally[Number(t.id)];
-      const tStart = localSlot?.start || t.scheduled_start_time;
-      const tEnd = localSlot?.end || t.scheduled_end_time;
-      if (!tStart) return false;
-      const ts = parseInt(tStart.split(':')[0], 10);
-      const te = tEnd ? parseInt(tEnd.split(':')[0], 10) : ts + 1;
-      return sH < te && eH > ts;
+  const checkOverlap = (startStr: string, endStr: string, ignoreTaskId?: number, targetDate: string = now) => {
+    const sMin = toMinutes(startStr);
+    const eMin = toMinutes(endStr);
+
+    const candidateTasks = [...myPlanningPool, ...(todayTasks || [])];
+    const seen = new Set<number>();
+    const taskConflict = candidateTasks.find(t => {
+      if (!t || t.id === undefined) return false;
+      const tid = Number(t.id);
+      if (seen.has(tid)) return false;
+      seen.add(tid);
+      if (ignoreTaskId && tid === Number(ignoreTaskId)) return false;
+      if (isDone(t.status) || completedLocally.has(tid)) return false;
+      const eff = effectiveScheduleOf(t, scheduledLocally);
+      if (eff.date !== targetDate) return false;
+      if (!eff.start) return false;
+      const ts = toMinutes(eff.start);
+      const te = eff.end ? toMinutes(eff.end) : ts + 60;
+      return sMin < te && eMin > ts;
     });
     if (taskConflict) return { conflict: true, title: taskConflict.title, kind: 'task' as const };
 
-    const meetingConflict = (todayMeetings || []).find(m => {
-      if (m.status === 'cancelled' || m.status === 'completed' || !m.time) return false;
-      const ms = parseInt(m.time.split(':')[0], 10);
-      const me = m.end_time ? parseInt(m.end_time.split(':')[0], 10) : ms + 1;
-      return sH < me && eH > ms;
-    });
-    if (meetingConflict) return { conflict: true, title: meetingConflict.title, kind: 'meeting' as const };
+    if (targetDate === now) {
+      const meetingConflict = (todayMeetings || []).find(m => {
+        if (m.status === 'cancelled' || m.status === 'completed' || !m.time) return false;
+        const ms = toMinutes(m.time);
+        const me = m.end_time ? toMinutes(m.end_time) : ms + 60;
+        return sMin < me && eMin > ms;
+      });
+      if (meetingConflict) return { conflict: true, title: meetingConflict.title, kind: 'meeting' as const };
+    }
 
     return { conflict: false, title: '', kind: 'task' as const };
   };
 
   const freeSlots = useMemo(
-    () => SLOTS.filter(s => !checkOverlap(s.start, s.end, schedulingTask?.id).conflict),
+    () => SLOTS.filter(s => !checkOverlap(s.start, s.end, schedulingTask?.id, slotDate).conflict),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [todayTasks, todayMeetings, schedulingTask, now, completedLocally, scheduledLocally]
+    [myPlanningPool, todayTasks, todayMeetings, schedulingTask, slotDate, now, completedLocally, scheduledLocally]
   );
 
   if (!isOpen) return null;
 
+  const openObjectiveTimePicker = (pi: PriorityItem) => {
+    setActionError(null);
+    setConfirmCloseWarning(false);
+    setP1Warning(null);
+    setPendingDoTodayTask(null);
+    setSchedulingTask(null);
+    setSchedulingObjective(pi);
+    const initialDate = now;
+    setSlotDate(initialDate);
+    const firstFree = SLOTS.find(s => !checkOverlap(s.start, s.end, undefined, initialDate).conflict) || SLOTS[0];
+    setSlotStart(firstFree.start);
+    setSlotEnd(firstFree.end);
+  };
+
   const openTimePicker = (task: WCTask, forceIgnoreP1 = false) => {
     setActionError(null);
     setConfirmCloseWarning(false);
-    const meta = getTaskPriorityMeta(task, priorityRanks);
+    const meta = getTaskPriorityMeta(task, priorityRanks, priorityTasksById);
     if (!forceIgnoreP1 && meta.rank > 1) {
       const unplannedTopP1 = unplannedPriorityTasks.find(
         p => p.meta.rank === 1 && Number(p.task.id) !== Number(task.id)
       );
       if (unplannedTopP1) {
-        setP1Warning(`Your ${unplannedTopP1.meta.label} task "${unplannedTopP1.task.title}" is still not scheduled for today and not completed yet.`);
+        setP1Warning(`Your ${unplannedTopP1.meta.label} task "${unplannedTopP1.task.title}" is a priority and is not scheduled yet.`);
         setPendingDoTodayTask(task);
         return;
       }
@@ -226,44 +486,121 @@ export function PlanMyDayModal({
 
     setP1Warning(null);
     setPendingDoTodayTask(null);
+    setSchedulingObjective(null);
     setSchedulingTask(task);
-    const firstFree = SLOTS.find(s => !checkOverlap(s.start, s.end, task.id).conflict) || SLOTS[0];
-    const localSlot = scheduledLocally[Number(task.id)];
-    setSlotStart(localSlot?.start || task.scheduled_start_time || firstFree.start);
-    setSlotEnd(localSlot?.end || task.scheduled_end_time || firstFree.end);
+    const eff = effectiveScheduleOf(task, scheduledLocally);
+    const initialDate = eff.scheduledDateOnly && eff.scheduledDateOnly >= now ? eff.scheduledDateOnly : now;
+    setSlotDate(initialDate);
+    const firstFree = SLOTS.find(s => !checkOverlap(s.start, s.end, task.id, initialDate).conflict) || SLOTS[0];
+    setSlotStart(eff.start ? eff.start.slice(0, 5) : firstFree.start);
+    setSlotEnd(eff.end ? eff.end.slice(0, 5) : firstFree.end);
   };
 
-  const confirmDoToday = async () => {
-    if (!schedulingTask) return;
+  const confirmSchedule = async () => {
+    if (!schedulingTask && !schedulingObjective) return;
     if (!slotStart || !slotEnd || slotEnd <= slotStart) {
       setActionError('End time must be after start time.');
       return;
     }
+    const targetDate = slotDate || now;
     setActionError(null);
-    setBusyTaskId(schedulingTask.id);
+
+    if (schedulingObjective) {
+      setBusyTaskId(-schedulingObjective.objective_id);
+      try {
+        const created: any = await workcenterService.createTask({
+          title: schedulingObjective.full_code
+            ? `${schedulingObjective.full_code}: ${schedulingObjective.title}`
+            : schedulingObjective.title,
+          priority: 'medium',
+          ...(isCeo ? { ceo_priority: schedulingObjective.priority } : {}),
+          assigned_to_id: currentUserId ? Number(currentUserId) : undefined,
+          deadline: schedulingObjective.deadline || targetDate,
+          scheduled_date: targetDate,
+          scheduled_start_time: slotStart,
+          scheduled_end_time: slotEnd,
+        });
+        const newId = created?.id ?? created?.data?.id;
+        if (newId) {
+          await departmentTargetsService.linkTask(schedulingObjective.objective_id, Number(newId)).catch(() => {});
+          const hydratedTask: WCTask = {
+            ...(created?.data || created),
+            id: Number(newId),
+            title: created?.title || (schedulingObjective.full_code ? `${schedulingObjective.full_code}: ${schedulingObjective.title}` : schedulingObjective.title),
+            status: created?.status || 'todo',
+            priority: created?.priority || 'medium',
+            ceo_priority: schedulingObjective.priority,
+            assigned_to_id: created?.assigned_to_id ?? (currentUserId ? Number(currentUserId) : null),
+            deadline: created?.deadline || schedulingObjective.deadline || targetDate,
+            scheduled_date: targetDate,
+            scheduled_start_time: slotStart,
+            scheduled_end_time: slotEnd,
+            subtasks: created?.subtasks || [],
+          };
+          setCreatedTasksLocally(prev => [hydratedTask, ...prev.filter(x => Number(x.id) !== Number(newId))]);
+          setScheduledLocally(prev => ({ ...prev, [Number(newId)]: { date: targetDate, start: slotStart, end: slotEnd } }));
+        }
+        setScheduledObjIdsLocally(prev => new Set(prev).add(schedulingObjective.objective_id));
+        setSchedulingObjective(null);
+        onRefresh();
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('task:created'));
+          window.dispatchEvent(new CustomEvent('cos:changed'));
+        }
+      } catch (err: any) {
+        setActionError(err?.message || 'Failed to schedule priority objective. Please try again.');
+      } finally {
+        setBusyTaskId(null);
+      }
+      return;
+    }
+
+    if (!schedulingTask) return;
+    const targetTask = schedulingTask;
+    const prevSchedule = scheduledLocally[Number(targetTask.id)];
+    const patchPayload = {
+      scheduled_date: targetDate,
+      ...(targetTask.deadline ? {} : { deadline: targetDate }),
+      scheduled_start_time: slotStart,
+      scheduled_end_time: slotEnd,
+    };
+
+    // Apply optimistically so the UI responds immediately with zero wait
+    setScheduledLocally(prev => ({ ...prev, [Number(targetTask.id)]: { date: targetDate, start: slotStart, end: slotEnd } }));
+    setCreatedTasksLocally(prev => prev.map(x => Number(x.id) === Number(targetTask.id) ? { ...x, ...patchPayload } : x));
+    onTaskPatched?.(Number(targetTask.id), patchPayload);
+    setSchedulingTask(null);
+    setBusyTaskId(targetTask.id);
+
     try {
-      const realIssueId = (schedulingTask as any).issue_id ?? (schedulingTask.id < 0 ? Math.abs(schedulingTask.id) : null);
-      if (realIssueId && schedulingTask.id < 0) {
+      const realIssueId = (targetTask as any).issue_id ?? (targetTask.id < 0 ? Math.abs(targetTask.id) : null);
+      if (realIssueId && targetTask.id < 0) {
         await issuesService.updateIssue(realIssueId, {
-          deadline: now,
-          scheduled_date: now,
+          deadline: targetTask.deadline || targetDate,
+          scheduled_date: targetDate,
           scheduled_start_time: slotStart,
           scheduled_end_time: slotEnd,
         } as any);
       } else {
-        await workcenterService.updateTask(schedulingTask.id, {
-          scheduled_date: now,
-          ...(schedulingTask.deadline ? {} : { deadline: now }),
-          scheduled_start_time: slotStart,
-          scheduled_end_time: slotEnd,
-        });
+        await workcenterService.updateTask(targetTask.id, patchPayload);
       }
-      setScheduledLocally(prev => ({ ...prev, [Number(schedulingTask.id)]: { start: slotStart, end: slotEnd } }));
-      setSchedulingTask(null);
       onRefresh();
       if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('task:created'));
     } catch (err: any) {
-      setActionError(err?.message || 'Failed to update time slot. Please try another slot.');
+      // Roll back optimistic state on error
+      setScheduledLocally(prev => {
+        const next = { ...prev };
+        if (prevSchedule) next[Number(targetTask.id)] = prevSchedule;
+        else delete next[Number(targetTask.id)];
+        return next;
+      });
+      onTaskPatched?.(Number(targetTask.id), {
+        scheduled_date: targetTask.scheduled_date ?? null,
+        scheduled_start_time: targetTask.scheduled_start_time ?? null,
+        scheduled_end_time: targetTask.scheduled_end_time ?? null,
+        deadline: targetTask.deadline ?? null,
+      });
+      setActionError(err?.message || 'Failed to update planned date & time slot. Please try again.');
     } finally {
       setBusyTaskId(null);
     }
@@ -309,6 +646,12 @@ export function PlanMyDayModal({
       }
 
       setCompletedLocally(prev => new Set(prev).add(Number(task.id)));
+      setCreatedTasksLocally(prev => prev.filter(x => Number(x.id) !== Number(task.id)));
+      onTaskPatched?.(Number(task.id), {
+        status: 'completed',
+        actual_completion_date: completionDate,
+        ...(isNaN(ext) ? {} : { extended_time: ext }),
+      });
       if (schedulingTask && Number(schedulingTask.id) === Number(task.id)) {
         setSchedulingTask(null);
       }
@@ -318,6 +661,7 @@ export function PlanMyDayModal({
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('issue:updated'));
         window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
       }
     } catch (err: any) {
       setCompletingTask(null);
@@ -326,55 +670,118 @@ export function PlanMyDayModal({
     }
   };
 
-  const handleAttemptClose = () => {
-    if (unplannedPriorityTasks.length > 0 && !confirmCloseWarning) {
+  const handleCompletePriorityObjective = async (pi: PriorityItem) => {
+    setActionError(null);
+    setBusyTaskId(-pi.objective_id);
+    try {
+      await departmentTargetsService.updateObjective(pi.objective_id, { status: 'done' });
+      setCompletedObjIdsLocally(prev => new Set(prev).add(pi.objective_id));
+      if (schedulingObjective && schedulingObjective.objective_id === pi.objective_id) {
+        setSchedulingObjective(null);
+      }
+      onRefresh();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('objective:updated'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Could not mark priority objective complete. Please try again.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const totalUnscheduledPriorities = unplannedPriorityTasks.length + unlinkedPriorityObjectives.length;
+  const totalPriorityItems = priorityTasks.length + unlinkedPriorityObjectives.length;
+
+  const handleDoneClick = () => {
+    if (totalUnscheduledPriorities > 0 && !confirmCloseWarning) {
       setConfirmCloseWarning(true);
       return;
     }
-    onClose();
+    setConfirmCloseWarning(false);
+    setSchedulingTask(null);
+    setSchedulingObjective(null);
+    setDoneBanner(true);
+    setActiveTab('all');
+    onRefresh();
+    onDonePlanning?.();
   };
 
-  const currentOverlap = schedulingTask ? checkOverlap(slotStart, slotEnd, schedulingTask.id) : { conflict: false, title: '', kind: 'task' as const };
-  const plannedTodayCount = myPlanningPool.filter(
-    t => String(t.scheduled_date || t.deadline || '').slice(0, 10) === now || Boolean(scheduledLocally[Number(t.id)])
-  ).length;
+  const activePickerId = schedulingTask ? schedulingTask.id : schedulingObjective ? -schedulingObjective.objective_id : undefined;
+  const currentOverlap = (schedulingTask || schedulingObjective)
+    ? checkOverlap(slotStart, slotEnd, schedulingTask?.id, slotDate)
+    : { conflict: false, title: '', kind: 'task' as const };
 
-  const renderTaskRow = (t: WCTask, meta: ReturnType<typeof getTaskPriorityMeta>) => {
-    const localSlot = scheduledLocally[Number(t.id)];
-    const isPlannedToday = String(t.scheduled_date || t.deadline || '').slice(0, 10) === now || Boolean(localSlot);
-    const displayStart = localSlot?.start || t.scheduled_start_time;
-    const displayEnd = localSlot?.end || t.scheduled_end_time;
+  const plannedTodayCount = myPlanningPool.filter(t => {
+    const eff = effectiveScheduleOf(t, scheduledLocally);
+    return eff.date === now || Boolean(scheduledLocally[Number(t.id)]?.date === now);
+  }).length;
+
+  const formatDateBadge = (iso: string) => {
+    if (!iso) return 'Unscheduled';
+    if (iso === now) return 'Today';
+    if (iso === tomorrow) return 'Tomorrow';
+    return iso;
+  };
+
+  const renderTaskRow = (t: WCTask, meta: ReturnType<typeof getTaskPriorityMeta>, showChronologicalTimeProminent = false) => {
+    const eff = effectiveScheduleOf(t, scheduledLocally);
+    const isScheduled = Boolean(eff.scheduledDateOnly || eff.start);
+    const isPlannedToday = eff.date === now;
+    const timeRange = formatTimeRange(eff.start, eff.end);
     const isReminded = remindedIds.has(t.id);
 
     return (
       <div
         key={t.id}
         className={cn(
-          'flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 rounded-xl border transition-colors',
-          isPlannedToday
+          'flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border transition-colors',
+          isScheduled
             ? 'bg-accent-blue/5 border-accent-blue/30'
             : isReminded
               ? 'bg-background-primary/40 border-border-subtle opacity-75'
               : 'bg-background-primary border-border-subtle hover:border-accent-blue/40'
         )}
       >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <span className={cn('text-[10px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 font-mono', meta.cls)}>
-            {meta.label}
-          </span>
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          {showChronologicalTimeProminent && (
+            <div className="shrink-0 w-28 sm:w-32 pt-0.5">
+              <div className={cn(
+                'text-[11px] font-bold px-2 py-0.5 rounded-md border text-center font-mono',
+                timeRange
+                  ? 'bg-accent-blue/15 text-accent-blue border-accent-blue/30'
+                  : 'bg-background-secondary text-text-secondary border-border-subtle'
+              )}>
+                {timeRange || 'No time set'}
+              </div>
+              <div className={cn(
+                'text-[10px] text-center mt-0.5 font-semibold',
+                eff.date && eff.date < now ? 'text-accent-red' : isPlannedToday ? 'text-accent-blue' : 'text-text-secondary'
+              )}>
+                {formatDateBadge(eff.date)}
+              </div>
+            </div>
+          )}
+
+          {meta.isPrioritySection && (
+            <span className={cn('mt-0.5 text-[10px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 font-mono', meta.cls)}>
+              {meta.label}
+            </span>
+          )}
           <div className="min-w-0 flex-1">
-            <div className="text-[12.5px] font-semibold text-text-primary truncate">{t.title}</div>
-            <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2">
-              {meta.objectiveTitle && <span className="text-accent-blue font-medium truncate max-w-[180px]">{meta.objectiveTitle}</span>}
+            <div className="text-[12.5px] font-semibold text-text-primary whitespace-normal break-words leading-snug">{t.title}</div>
+            <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-0.5">
+              {meta.objectiveTitle && <span className="text-accent-blue font-medium whitespace-normal break-words">{meta.objectiveTitle}</span>}
               {t.project_name && <span>#{t.project_name}</span>}
-              {t.deadline && (
+              {!showChronologicalTimeProminent && (eff.scheduledDateOnly || t.deadline) && (
                 <span className="inline-flex items-center gap-0.5">
-                  <Calendar size={10} /> {String(t.deadline).slice(0, 10)}
+                  <Calendar size={10} /> {formatDateBadge(eff.scheduledDateOnly || String(t.deadline).slice(0, 10))}
                 </span>
               )}
-              {isPlannedToday && displayStart && (
-                <span className="text-accent-blue font-semibold inline-flex items-center gap-0.5">
-                  <Clock size={10} /> {displayStart}–{displayEnd || ''}
+              {!showChronologicalTimeProminent && timeRange && (
+                <span className={cn('font-semibold inline-flex items-center gap-0.5', isPlannedToday ? 'text-accent-blue' : 'text-text-secondary')}>
+                  <Clock size={10} /> {timeRange}
                 </span>
               )}
             </div>
@@ -387,12 +794,12 @@ export function PlanMyDayModal({
             onClick={() => openTimePicker(t)}
             className={cn(
               'px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1',
-              isPlannedToday
+              isScheduled && timeRange
                 ? 'bg-accent-blue/15 text-accent-blue border border-accent-blue/30'
                 : 'bg-accent-blue hover:bg-accent-blue-hover text-white'
             )}
           >
-            <Sun size={11} /> {isPlannedToday ? 'Change Slot' : 'Do Today'}
+            <Sun size={11} /> {isScheduled && timeRange ? 'Change Slot' : 'Schedule Priority / Time'}
           </button>
           <button
             type="button"
@@ -401,57 +808,144 @@ export function PlanMyDayModal({
               setCompletingTask(t);
             }}
             className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-400 hover:text-white text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 transition-colors"
+            title="Mark this task complete"
           >
             <Check size={11} />
-            <span>Completed</span>
+            <span>Mark Complete</span>
           </button>
-          <button
-            type="button"
-            onClick={() => handleRemindLater(t)}
-            className={cn(
-              'px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer inline-flex items-center gap-1',
-              isReminded
-                ? 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
-                : 'bg-background-secondary border-border-subtle text-text-secondary hover:text-text-primary'
-            )}
-          >
-            <Bell size={11} /> {isReminded ? 'Snoozed' : 'Remind Me Later'}
-          </button>
+          {activeTab === 'plan' && (
+            <button
+              type="button"
+              onClick={() => handleRemindLater(t)}
+              className={cn(
+                'px-2 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer inline-flex items-center gap-1',
+                isReminded
+                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-600 dark:text-amber-400'
+                  : 'bg-background-secondary border-border-subtle text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <Bell size={11} /> {isReminded ? 'Snoozed' : 'Remind Later'}
+            </button>
+          )}
         </div>
       </div>
     );
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs normal-case" onClick={handleAttemptClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs normal-case" onClick={onClose}>
       <div
-        className="w-full max-w-2xl max-h-[88vh] bg-background-secondary border border-border-subtle rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        ref={dialogRef}
+        style={{
+          transform: `translate(${dragPos.x}px, ${dragPos.y}px)`,
+          width: isExpanded ? '95vw' : boxSize.w ? `${boxSize.w}px` : undefined,
+          height: isExpanded ? '92vh' : boxSize.h ? `${boxSize.h}px` : undefined,
+          maxWidth: isExpanded || boxSize.w ? '96vw' : undefined,
+          maxHeight: isExpanded || boxSize.h ? '94vh' : undefined,
+        }}
+        className={cn(
+          'relative bg-background-secondary border border-border-subtle rounded-2xl shadow-2xl flex flex-col overflow-hidden',
+          !boxSize.w && !isExpanded && 'w-full max-w-4xl',
+          !boxSize.h && !isExpanded && 'max-h-[88vh]'
+        )}
         onClick={e => e.stopPropagation()}
       >
-        {/* Fixed Header */}
-        <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-border-subtle bg-background-primary/50">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-accent-blue/15 text-accent-blue flex items-center justify-center">
+        {/* Fixed Draggable Header */}
+        <div
+          onMouseDown={startDrag}
+          title="Drag header to move dialog"
+          className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-border-subtle bg-background-primary/50 cursor-move select-none"
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-accent-blue/15 text-accent-blue flex items-center justify-center shrink-0">
               <Sun size={16} />
             </span>
-            <div>
-              <h2 className="text-sm font-extrabold text-text-primary">Plan Your Day Today</h2>
+            <div className="min-w-0">
+              <h2 className="text-sm font-extrabold text-text-primary flex items-center gap-2">
+                <span>Plan My Day</span>
+                <GripHorizontal size={13} className="text-text-secondary/70" />
+              </h2>
               <p className="text-[11px] text-text-secondary">
-                {priorityTasks.length} priority · {otherTasks.length} other · {plannedTodayCount} planned today · {todayMeetings.length} meeting{todayMeetings.length !== 1 ? 's' : ''}
+                {totalPriorityItems > 0 ? `${totalPriorityItems} priority · ` : ''}
+                {myPlanningPool.length} assigned · {scheduledChronological.length} scheduled · {plannedTodayCount} today · {todayMeetings.length} meeting{todayMeetings.length !== 1 ? 's' : ''}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleAttemptClose}
-            className="p-1.5 rounded-lg hover:bg-background-primary text-text-secondary hover:text-text-primary cursor-pointer"
-          >
-            <X size={16} />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setIsExpanded(e => !e);
+                setBoxSize({ w: null, h: null });
+                setDragPos({ x: 0, y: 0 });
+              }}
+              title={isExpanded ? 'Restore dialog size' : 'Expand dialog to view full tasks'}
+              className="p-1.5 rounded-lg hover:bg-background-primary text-text-secondary hover:text-text-primary cursor-pointer"
+            >
+              {isExpanded ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close Plan My Day"
+              className="p-1.5 rounded-lg hover:bg-background-primary text-text-secondary hover:text-text-primary cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
-        {/* Always-Visible Priority Status Warning whenever P1/P2/P3 tasks are unscheduled & incomplete */}
-        {unplannedPriorityTasks.length > 0 && (
+        {/* View Switcher Bar */}
+        <div className="shrink-0 px-5 py-2 border-b border-border-subtle bg-background-primary/30 flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-1 bg-background-primary p-1 rounded-xl border border-border-subtle">
+            <button
+              type="button"
+              onClick={() => { setActiveTab('plan'); setDoneBanner(false); }}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                activeTab === 'plan' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <Sun size={12} />
+              <span>Plan Tasks ({myPlanningPool.length + unlinkedPriorityObjectives.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => { setActiveTab('scheduled'); setDoneBanner(false); }}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                activeTab === 'scheduled' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <CalendarClock size={12} />
+              <span>Scheduled Tasks ({scheduledChronological.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('all')}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                activeTab === 'all' ? 'bg-accent-blue text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <ListTodo size={12} />
+              <span>All Assigned Chronological ({allAssignedChronological.length})</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Confirmation Banner shown right after clicking Done */}
+        {doneBanner && activeTab === 'all' && (
+          <div className="shrink-0 mx-5 mt-3 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
+            <span>
+              <b>Day plan saved.</b> Showing all tasks assigned to you in chronological order with time ranges.
+            </span>
+            <button type="button" onClick={() => setDoneBanner(false)} className="cursor-pointer"><X size={13} /></button>
+          </div>
+        )}
+
+        {/* Prominent CEO Priority Scheduling Message whenever the user has unscheduled priorities */}
+        {totalUnscheduledPriorities > 0 ? (
           <div className={cn(
             'shrink-0 mx-5 mt-3 p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs',
             confirmCloseWarning
@@ -463,34 +957,62 @@ export function PlanMyDayModal({
               <div>
                 <b>
                   {confirmCloseWarning
-                    ? 'Priority Tasks Still Unscheduled!'
-                    : 'Priority Tasks Not Scheduled Yet:'}
+                    ? 'Priority Still Needs Scheduling!'
+                    : 'This is a Priority — You Can Schedule This Priority:'}
                 </b>{' '}
                 <span>
-                  {unplannedPriorityTasks.length} priority task{unplannedPriorityTasks.length !== 1 ? 's' : ''} ({unplannedPriorityTasks.slice(0, 3).map(p => p.meta.label).join(', ')}) {unplannedPriorityTasks.length === 1 ? 'is' : 'are'} still not scheduled for today and not completed yet.
+                  You have {totalUnscheduledPriorities} CEO-assigned priority {totalUnscheduledPriorities === 1 ? 'item' : 'items'} (
+                  {[
+                    ...unplannedPriorityTasks.map(p => p.meta.label),
+                    ...unlinkedPriorityObjectives.map(o => o.priority),
+                  ].slice(0, 3).join(', ')}
+                  ) waiting to be scheduled for a time slot.
                 </span>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                onClick={() => openTimePicker(unplannedPriorityTasks[0].task, true)}
-                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold cursor-pointer"
-              >
-                Schedule {unplannedPriorityTasks[0].meta.label}
-              </button>
+              {unplannedPriorityTasks.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => openTimePicker(unplannedPriorityTasks[0].task, true)}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold cursor-pointer"
+                >
+                  Schedule {unplannedPriorityTasks[0].meta.label}
+                </button>
+              ) : unlinkedPriorityObjectives.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => openObjectiveTimePicker(unlinkedPriorityObjectives[0])}
+                  className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold cursor-pointer"
+                >
+                  Schedule {unlinkedPriorityObjectives[0].priority}
+                </button>
+              ) : null}
               {confirmCloseWarning && (
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => {
+                    setConfirmCloseWarning(false);
+                    setDoneBanner(true);
+                    setActiveTab('all');
+                    onRefresh();
+                    onDonePlanning?.();
+                  }}
                   className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary text-text-primary font-semibold cursor-pointer"
                 >
-                  Close Anyway
+                  Continue to View All
                 </button>
               )}
             </div>
           </div>
-        )}
+        ) : totalPriorityItems > 0 ? (
+          <div className="shrink-0 mx-5 mt-3 p-2.5 rounded-xl bg-accent-blue/10 border border-accent-blue/30 text-xs text-accent-blue flex items-center gap-2">
+            <Flag size={13} className="shrink-0" />
+            <span>
+              <b>Priority Active ({totalPriorityItems}):</b> Your CEO-assigned priority items are scheduled with time slots.
+            </span>
+          </div>
+        ) : null}
 
         {/* Error Feedback Banner */}
         {actionError && (
@@ -500,7 +1022,7 @@ export function PlanMyDayModal({
           </div>
         )}
 
-        {/* P1 Guardrail Warning Banner when clicking lower-priority task */}
+        {/* P1 Guardrail Warning Banner */}
         {p1Warning && pendingDoTodayTask && (
           <div className="shrink-0 mx-5 mt-3 p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
             <div className="flex items-start gap-2 text-amber-800 dark:text-amber-300">
@@ -529,21 +1051,59 @@ export function PlanMyDayModal({
           </div>
         )}
 
-        {/* Inline Time-Slot Picker with Overlap Detection + Custom Time Inputs */}
-        {schedulingTask && (
+        {/* Inline Planned Date & Time-Slot Picker with Overlap Detection */}
+        {(schedulingTask || schedulingObjective) && (
           <div className="shrink-0 mx-5 mt-3 p-3.5 rounded-xl bg-background-primary border border-accent-blue/40 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-bold text-text-primary truncate">
-                Schedule Today: <span className="text-accent-blue">{schedulingTask.title}</span>
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-bold text-text-primary whitespace-normal break-words">
+                Schedule Day &amp; Time:{' '}
+                <span className="text-accent-blue">
+                  {schedulingTask ? schedulingTask.title : `${schedulingObjective?.full_code || ''} ${schedulingObjective?.title || ''}`}
+                </span>
               </div>
-              <button type="button" onClick={() => setSchedulingTask(null)} className="text-text-secondary hover:text-text-primary cursor-pointer">
+              <button
+                type="button"
+                onClick={() => { setSchedulingTask(null); setSchedulingObjective(null); }}
+                className="text-text-secondary hover:text-text-primary cursor-pointer shrink-0"
+              >
                 <X size={14} />
               </button>
             </div>
 
+            {/* Planned Day Selector */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-text-secondary font-semibold mr-1">Planned Day:</span>
+              <button
+                type="button"
+                onClick={() => setSlotDate(now)}
+                className={cn(
+                  'px-2 py-0.5 rounded-md font-semibold border cursor-pointer',
+                  slotDate === now ? 'bg-accent-blue text-white border-accent-blue' : 'bg-background-secondary border-border-subtle text-text-primary'
+                )}
+              >
+                Today ({now})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSlotDate(tomorrow)}
+                className={cn(
+                  'px-2 py-0.5 rounded-md font-semibold border cursor-pointer',
+                  slotDate === tomorrow ? 'bg-accent-blue text-white border-accent-blue' : 'bg-background-secondary border-border-subtle text-text-primary'
+                )}
+              >
+                Tomorrow ({tomorrow})
+              </button>
+              <input
+                type="date"
+                value={slotDate}
+                onChange={e => setSlotDate(e.target.value || now)}
+                className="rounded-md border border-border-subtle bg-background-secondary px-2 py-0.5 text-[11px] text-text-primary"
+              />
+            </div>
+
             <div className="flex flex-wrap gap-1.5">
               {SLOTS.map(s => {
-                const ov = checkOverlap(s.start, s.end, schedulingTask.id);
+                const ov = checkOverlap(s.start, s.end, schedulingTask?.id, slotDate);
                 const selected = slotStart === s.start && slotEnd === s.end;
                 return (
                   <button
@@ -567,7 +1127,7 @@ export function PlanMyDayModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-[11px]">
-              <span className="text-text-secondary font-semibold">Custom:</span>
+              <span className="text-text-secondary font-semibold">Custom time:</span>
               <input
                 type="time"
                 value={slotStart}
@@ -607,51 +1167,160 @@ export function PlanMyDayModal({
             )}
 
             <div className="flex justify-end gap-2">
+              {currentOverlap.conflict && (
+                <button
+                  type="button"
+                  disabled={busyTaskId !== null && busyTaskId === activePickerId}
+                  onClick={confirmSchedule}
+                  className="px-3.5 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 text-xs font-semibold disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                >
+                  <span>Schedule at This Time Anyway</span>
+                </button>
+              )}
               <button
                 type="button"
-                disabled={busyTaskId === schedulingTask.id || currentOverlap.conflict}
-                onClick={confirmDoToday}
+                disabled={(busyTaskId !== null && busyTaskId === activePickerId) || currentOverlap.conflict}
+                onClick={confirmSchedule}
                 className="px-3.5 py-1.5 rounded-lg bg-accent-blue hover:bg-accent-blue-hover text-white text-xs font-semibold disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
               >
-                {busyTaskId === schedulingTask.id && <Loader2 size={12} className="animate-spin" />}
-                <span>{busyTaskId === schedulingTask.id ? 'Saving…' : 'Confirm Today & Time Slot'}</span>
+                {busyTaskId !== null && busyTaskId === activePickerId && <Loader2 size={12} className="animate-spin" />}
+                <span>{busyTaskId !== null && busyTaskId === activePickerId ? 'Saving…' : 'Confirm Day & Time Slot'}</span>
               </button>
             </div>
           </div>
         )}
 
-        {/* Compact Scrollable Priority-First List */}
+        {/* Main Scrollable Content */}
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3 space-y-3">
-          {myPlanningPool.length === 0 ? (
-            <div className="py-10 text-center space-y-2">
-              <Sparkles size={28} className="mx-auto text-emerald-500" />
-              <div className="text-sm font-bold text-text-primary">All caught up!</div>
-              <p className="text-xs text-text-secondary">You have no pending tasks to plan right now.</p>
-            </div>
-          ) : (
+          {activeTab === 'plan' && (
             <>
-              {/* SECTION 1: PRIORITY TASKS (P1, P2, P3...) */}
-              {priorityTasks.length > 0 && (
+              {myPlanningPool.length === 0 && unlinkedPriorityObjectives.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <Sparkles size={28} className="mx-auto text-emerald-500" />
+                  <div className="text-sm font-bold text-text-primary">All caught up!</div>
+                  <p className="text-xs text-text-secondary">You have no pending tasks to plan right now.</p>
+                </div>
+              ) : (
+                <>
+                  {(priorityTasks.length > 0 || unlinkedPriorityObjectives.length > 0) && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-accent-red px-1">
+                        <Flag size={11} />
+                        <span>Priority Tasks (P1, P2, P3) — {priorityTasks.length + unlinkedPriorityObjectives.length}</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {unlinkedPriorityObjectives.map(pi => (
+                          <div
+                            key={`prio-obj-${pi.objective_id}`}
+                            className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border border-amber-500/35 bg-amber-500/5"
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                              <span className={cn('mt-0.5 text-[10px] font-extrabold px-1.5 py-0.5 rounded border shrink-0 font-mono', CEO_PRIO_CLS[pi.priority] || CEO_PRIO_CLS.P3)}>
+                                {pi.priority}
+                              </span>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[12.5px] font-semibold text-text-primary whitespace-normal break-words leading-snug">
+                                  {pi.full_code ? `${pi.full_code} ` : ''}{pi.title}
+                                </div>
+                                <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-0.5">
+                                  <span className="text-accent-blue font-medium">{pi.department?.name || 'Priority Objective'}</span>
+                                  {pi.deadline && (
+                                    <span className="inline-flex items-center gap-0.5">
+                                      <Calendar size={10} /> {String(pi.deadline).slice(0, 10)}
+                                    </span>
+                                  )}
+                                  <span className="text-amber-700 dark:text-amber-300 font-medium">Priority objective — schedule your time slot</span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={busyTaskId === -pi.objective_id}
+                                onClick={() => openObjectiveTimePicker(pi)}
+                                className="px-2.5 py-1 rounded-lg bg-accent-blue hover:bg-accent-blue-hover text-white text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <Sun size={11} /> Schedule Priority
+                              </button>
+                              {canManageObjective(pi.department?.id) && (
+                                <button
+                                  type="button"
+                                  disabled={busyTaskId === -pi.objective_id}
+                                  onClick={() => handleCompletePriorityObjective(pi)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 text-emerald-600 dark:text-emerald-400 hover:text-white text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                                  title="Mark this priority objective complete"
+                                >
+                                  <Check size={11} /> Mark Complete
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                        {priorityTasks.map(({ task, meta }) => renderTaskRow(task, meta, false))}
+                      </div>
+                    </div>
+                  )}
+
+                  {otherTasks.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-text-secondary px-1 pt-1">
+                        <Clock size={11} />
+                        <span>{totalPriorityItems > 0 ? `Other Incomplete Tasks — ${otherTasks.length}` : `Your Incomplete Tasks — ${otherTasks.length}`}</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {otherTasks.map(({ task, meta }) => renderTaskRow(task, meta, false))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {activeTab === 'scheduled' && (
+            <>
+              {scheduledChronological.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <CalendarClock size={28} className="mx-auto text-text-secondary opacity-70" />
+                  <div className="text-sm font-bold text-text-primary">No scheduled tasks yet</div>
+                  <p className="text-xs text-text-secondary">Switch to &ldquo;Plan Tasks&rdquo; and pick a day and time range for any task.</p>
+                </div>
+              ) : (
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-accent-red px-1">
-                    <Flag size={11} />
-                    <span>Priority Tasks (P1, P2, P3…) — {priorityTasks.length}</span>
+                  <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-accent-blue px-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <CalendarClock size={12} />
+                      <span>Your Scheduled Tasks (Chronological) — {scheduledChronological.length}</span>
+                    </span>
+                    <span className="text-[10px] font-normal normal-case text-text-secondary">Sorted by planned day &amp; time range</span>
                   </div>
                   <div className="space-y-1.5">
-                    {priorityTasks.map(({ task, meta }) => renderTaskRow(task, meta))}
+                    {scheduledChronological.map(({ task, meta }) => renderTaskRow(task, meta, true))}
                   </div>
                 </div>
               )}
+            </>
+          )}
 
-              {/* SECTION 2: YESTERDAY'S & OTHER ASSIGNED TASKS */}
-              {otherTasks.length > 0 && (
+          {activeTab === 'all' && (
+            <>
+              {allAssignedChronological.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <Sparkles size={28} className="mx-auto text-emerald-500" />
+                  <div className="text-sm font-bold text-text-primary">All assigned tasks completed!</div>
+                  <p className="text-xs text-text-secondary">You have no remaining incomplete tasks assigned to you.</p>
+                </div>
+              ) : (
                 <div className="space-y-1.5">
-                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-text-secondary px-1 pt-1">
-                    <Clock size={11} />
-                    <span>Yesterday&apos;s &amp; Other Assigned Tasks — {otherTasks.length}</span>
+                  <div className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider text-text-primary px-1">
+                    <span className="inline-flex items-center gap-1.5">
+                      <ListTodo size={12} className="text-accent-blue" />
+                      <span>All Assigned Tasks (Chronological) — {allAssignedChronological.length}</span>
+                    </span>
+                    <span className="text-[10px] font-normal normal-case text-text-secondary">Ordered by date &amp; time range</span>
                   </div>
                   <div className="space-y-1.5">
-                    {otherTasks.map(({ task, meta }) => renderTaskRow(task, meta))}
+                    {allAssignedChronological.map(({ task, meta }) => renderTaskRow(task, meta, true))}
                   </div>
                 </div>
               )}
@@ -662,17 +1331,71 @@ export function PlanMyDayModal({
         {/* Fixed Footer */}
         <div className="shrink-0 px-5 py-3 border-t border-border-subtle bg-background-primary/50 flex items-center justify-between text-xs gap-2">
           <span className="text-text-secondary">
-            {unplannedPriorityTasks.length > 0
-              ? `${unplannedPriorityTasks.length} priority task(s) still need scheduling for today.`
-              : 'All priority tasks are scheduled or handled!'}
+            {activeTab === 'all'
+              ? `Showing ${allAssignedChronological.length} assigned task${allAssignedChronological.length === 1 ? '' : 's'} chronologically with time ranges.`
+              : totalUnscheduledPriorities > 0
+                ? `${totalUnscheduledPriorities} priority item(s) still need scheduling.`
+                : `${scheduledChronological.length} scheduled · ${myPlanningPool.length} total assigned. Drag border/corner to resize.`}
           </span>
-          <button
-            type="button"
-            onClick={handleAttemptClose}
-            className="px-4 py-1.5 rounded-xl bg-accent-blue hover:bg-accent-blue-hover text-white font-semibold cursor-pointer shrink-0"
-          >
-            Done Planning
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {activeTab === 'all' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab('plan'); setDoneBanner(false); }}
+                  className="px-3 py-1.5 rounded-xl border border-border-subtle bg-background-secondary hover:bg-surface-hover text-text-primary font-semibold cursor-pointer inline-flex items-center gap-1"
+                >
+                  <ArrowLeft size={12} />
+                  <span>Back to Plan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-4 py-1.5 rounded-xl bg-accent-blue hover:bg-accent-blue-hover text-white font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3 py-1.5 rounded-xl border border-border-subtle bg-background-secondary hover:bg-surface-hover text-text-secondary hover:text-text-primary font-semibold cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDoneClick}
+                  className="px-4 py-1.5 rounded-xl bg-accent-blue hover:bg-accent-blue-hover text-white font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Edge & Corner Resize Handles */}
+        <div
+          onMouseDown={startResize('x')}
+          title="Drag to resize width"
+          className="hidden sm:block absolute top-3 bottom-3 right-0 w-1.5 cursor-ew-resize hover:bg-accent-blue/30 transition-colors"
+        />
+        <div
+          onMouseDown={startResize('y')}
+          title="Drag to resize height"
+          className="hidden sm:block absolute left-3 right-3 bottom-0 h-1.5 cursor-ns-resize hover:bg-accent-blue/30 transition-colors"
+        />
+        <div
+          onMouseDown={startResize('xy')}
+          title="Drag corner to resize dialog"
+          className="hidden sm:flex absolute right-0.5 bottom-0.5 w-4 h-4 cursor-nwse-resize items-end justify-end p-0.5 text-text-secondary/60 hover:text-accent-blue"
+        >
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden>
+            <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          </svg>
         </div>
       </div>
 

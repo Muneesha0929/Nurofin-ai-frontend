@@ -20,7 +20,7 @@ import { PRIORITY_META, PriorityBadge, canSetPriority } from '@/components/timel
 const POLL_MS = 60_000;
 const P3_MS = 8_000;
 const MAX_CARDS = 3;
-const keyOf = (i: PriorityItem) => `${i.objective_id}:${i.priority}`;
+const keyOf = (i: PriorityItem) => `${i.kind || 'objective'}:${i.task_id ?? i.objective_id}:${i.priority}`;
 
 export default function PriorityPopups() {
   const router = useRouter();
@@ -71,7 +71,9 @@ export default function PriorityPopups() {
       list.forEach(i => n.add(keyOf(i)));
       return n;
     });
-    prioritiesService.seen(list.map(i => i.objective_id)).catch(() => { /* stays hidden for this visit */ });
+    const objIds = list.filter(i => i.kind !== 'task' && i.objective_id > 0).map(i => i.objective_id);
+    const taskIds = list.filter(i => i.kind === 'task' || i.task_id).map(i => i.task_id || Math.abs(i.objective_id));
+    prioritiesService.seen(objIds, taskIds).catch(() => { /* stays hidden for this visit */ });
   }, []);
 
   const go = (link: string) => router.push(link);
