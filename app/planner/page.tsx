@@ -2281,36 +2281,31 @@ export default function PlannerPage() {
 
                   const renderEventCard = (evt: any, idx: number, isCompact: boolean = false) => {
                       const isTask = evt.source === 'nurofin_task' || evt.source === 'issue' || evt.source === 'nurofin_issue';
-                      
-                      // Assign colors based on user id for team schedule view
-                      let bgColor = 'bg-background-primary/80';
-                      let borderColor = 'border-border-subtle hover:border-accent-blue/50';
-                      let textColor = 'text-text-primary';
+                      const isDone = evt.status === 'completed' || evt.status === 'done';
+
+                      // Soft, theme-aware surface with semantic left accent so PriorityBadge, CodeChip, and dates stay crisp
+                      let bgColor = 'bg-background-primary/90';
+                      let borderColor = 'border-border-subtle border-l-[3px] border-l-slate-400 hover:border-accent-blue/50';
+                      const textColor = 'text-text-primary';
                       let userName = '';
-                    
+
                       if (evt.source !== 'google_calendar') {
                         if (isTask) {
                           if (evt.extended_time) {
-                            bgColor = isCompact ? 'bg-red-500' : 'bg-red-50';
-                            borderColor = isCompact ? 'border-red-600' : 'border-red-200';
-                            textColor = isCompact ? 'text-white' : 'text-red-700';
-                          } else if (evt.status === 'completed' || evt.status === 'done') {
-                            bgColor = isCompact ? 'bg-green-500' : 'bg-green-50';
-                            borderColor = isCompact ? 'border-green-600' : 'border-green-200';
-                            textColor = isCompact ? 'text-white' : 'text-green-700';
+                            bgColor = 'bg-rose-500/[0.06]';
+                            borderColor = 'border-rose-500/25 border-l-[3px] border-l-rose-500 hover:border-rose-500/50';
+                          } else if (isDone) {
+                            bgColor = 'bg-emerald-500/[0.06]';
+                            borderColor = 'border-emerald-500/25 border-l-[3px] border-l-emerald-500 hover:border-emerald-500/50';
                           } else if (evt.pushed_to_next_day) {
-                            bgColor = isCompact ? 'bg-orange-500' : 'bg-orange-50';
-                            borderColor = isCompact ? 'border-orange-600' : 'border-orange-200';
-                            textColor = isCompact ? 'text-white' : 'text-orange-700';
+                            bgColor = 'bg-amber-500/[0.06]';
+                            borderColor = 'border-amber-500/25 border-l-[3px] border-l-amber-500 hover:border-amber-500/50';
                           } else if (evt.status === 'in_progress') {
-                            bgColor = isCompact ? 'bg-yellow-500' : 'bg-yellow-50';
-                            borderColor = isCompact ? 'border-yellow-600' : 'border-yellow-200';
-                            textColor = isCompact ? 'text-white' : 'text-yellow-700';
+                            bgColor = 'bg-sky-500/[0.06]';
+                            borderColor = 'border-sky-500/25 border-l-[3px] border-l-sky-500 hover:border-sky-500/50';
                           } else {
-                            // Default task color (blue)
-                            bgColor = isCompact ? 'bg-blue-500' : 'bg-blue-50';
-                            borderColor = isCompact ? 'border-blue-600' : 'border-blue-200';
-                            textColor = isCompact ? 'text-white' : 'text-blue-700';
+                            bgColor = 'bg-blue-500/[0.05]';
+                            borderColor = 'border-blue-500/25 border-l-[3px] border-l-blue-500 hover:border-blue-500/50';
                           }
                           const assignedId = evt.assigned_to;
                           if (assignedId) {
@@ -2318,28 +2313,21 @@ export default function PlannerPage() {
                             if (user) userName = user.full_name;
                           }
                         } else {
-                          // Not a task, keep user-based colors or default
                           const assignedId = evt.owner_id;
                           if (assignedId) {
                             const user = teammates.find(t => String(t.id) === String(assignedId));
                             if (user) {
                               userName = user.full_name;
-                              const colorPalettes = isCompact ? [
-                                { bg: 'bg-blue-500', border: 'border-blue-600', text: 'text-white' },
-                                { bg: 'bg-purple-500', border: 'border-purple-600', text: 'text-white' },
-                                { bg: 'bg-emerald-500', border: 'border-emerald-600', text: 'text-white' },
-                                { bg: 'bg-rose-500', border: 'border-rose-600', text: 'text-white' },
-                              ] : [
-                                { bg: 'bg-blue-50', border: 'border-blue-200', text: 'text-blue-700' },
-                                { bg: 'bg-purple-50', border: 'border-purple-200', text: 'text-purple-700' },
-                                { bg: 'bg-emerald-50', border: 'border-emerald-200', text: 'text-emerald-700' },
-                                { bg: 'bg-rose-50', border: 'border-rose-200', text: 'text-rose-700' },
+                              const colorPalettes = [
+                                { bg: 'bg-blue-500/[0.06]', border: 'border-blue-500/25 border-l-[3px] border-l-blue-500' },
+                                { bg: 'bg-purple-500/[0.06]', border: 'border-purple-500/25 border-l-[3px] border-l-purple-500' },
+                                { bg: 'bg-emerald-500/[0.06]', border: 'border-emerald-500/25 border-l-[3px] border-l-emerald-500' },
+                                { bg: 'bg-rose-500/[0.06]', border: 'border-rose-500/25 border-l-[3px] border-l-rose-500' },
                               ];
                               const userIdx = teammates.findIndex(t => String(t.id) === String(assignedId));
                               const colorIdx = userIdx >= 0 ? userIdx % colorPalettes.length : 0;
                               bgColor = colorPalettes[colorIdx].bg;
                               borderColor = colorPalettes[colorIdx].border;
-                              textColor = colorPalettes[colorIdx].text;
                             }
                           }
                         }
@@ -2358,7 +2346,7 @@ export default function PlannerPage() {
                           }));
                           e.dataTransfer.effectAllowed = 'move';
                         }}
-                        className={`${bgColor} ${textColor} backdrop-blur ${isCompact ? 'p-1.5' : 'p-4'} rounded-xl border ${borderColor} hover:shadow-md transition-all flex flex-col ${isCompact ? '' : 'sm:flex-row sm:items-center'} justify-between ${isCompact ? 'gap-0.5' : 'gap-4'} group ${isTask || evt.source === 'google_calendar' || evt.source === 'nurofin' ? 'cursor-pointer' : ''} ${isTask && isOwnSchedule ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                        className={`${bgColor} ${textColor} backdrop-blur ${isCompact ? 'p-2' : 'p-4'} rounded-xl border ${borderColor} hover:shadow-md transition-all flex flex-col ${isCompact ? '' : 'sm:flex-row sm:items-center'} justify-between ${isCompact ? 'gap-1.5' : 'gap-4'} group ${isTask || evt.source === 'google_calendar' || evt.source === 'nurofin' ? 'cursor-pointer' : ''} ${isTask && isOwnSchedule ? 'cursor-grab active:cursor-grabbing' : ''}`}
                         onClick={() => {
                           if (isTask) {
                             const fullTask = allTasks.find(t => String(t.id) === String(evt.id));
@@ -2377,58 +2365,92 @@ export default function PlannerPage() {
                           }
                         }}
                       >
-                        <div className="space-y-1 min-w-0 flex-1">
-                          <h4 className={`font-bold ${isCompact ? 'text-[10px]' : 'text-sm'} flex items-center gap-1.5 leading-tight flex-wrap`}>
-                            {getEventIcon(evt.source, evt.type)}
-                            {evt.ceoPriority && <PriorityBadge p={evt.ceoPriority} />}
-                            {evt.objectiveCode && <CodeChip code={evt.objectiveCode} size="xs" />}
-                            <span className="line-clamp-2">{evt.cleanTitle || evt.title}</span>
-                          </h4>
-                          {isTask && (evt.projectName || evt.objectiveTitle || evt.status) && (
-                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
-                              {evt.projectName && (
-                                <span className={cn('px-1.5 py-0.5 rounded font-semibold', isCompact ? 'bg-white/20 text-white' : 'bg-accent-blue/10 text-accent-blue')}>
-                                  {evt.projectName}
-                                </span>
+                        <div className={cn('min-w-0 flex-1', isCompact ? 'space-y-1.5' : 'space-y-1')}>
+                          {isCompact ? (
+                            <>
+                              {(evt.ceoPriority || evt.objectiveCode || !isTask) && (
+                                <div className="flex items-center gap-1 flex-wrap">
+                                  {!isTask && getEventIcon(evt.source, evt.type)}
+                                  {evt.ceoPriority && <PriorityBadge p={evt.ceoPriority} />}
+                                  {evt.objectiveCode && <CodeChip code={evt.objectiveCode} size="xs" />}
+                                </div>
                               )}
-                              {!isCompact && evt.objectiveTitle && (
-                                <span className="text-text-secondary truncate max-w-[260px]" title={evt.objectiveTitle}>
-                                  {evt.departmentCode ? `${evt.departmentCode} · ` : ''}{evt.objectiveTitle}
-                                </span>
+                              <h4 className={cn("text-[11px] font-semibold leading-snug line-clamp-2 text-text-primary", isDone && "line-through text-text-secondary")}>
+                                {evt.cleanTitle || evt.title}
+                              </h4>
+                              {(evt.projectName || evt.extended_time || evt.pushed_to_next_day) && (
+                                <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
+                                  {evt.projectName && (
+                                    <span className="px-1.5 py-0.5 rounded bg-background-secondary text-text-secondary border border-border-subtle/80 font-semibold truncate max-w-[120px]">
+                                      {evt.projectName}
+                                    </span>
+                                  )}
+                                  {evt.extended_time && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 font-semibold uppercase tracking-wide">
+                                      +{evt.extended_time}h Ext
+                                    </span>
+                                  )}
+                                  {evt.pushed_to_next_day && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/20 font-semibold">
+                                      {formatPushedRange(evt.pushed_from_date, evt.pushed_to_date || evt.date)}
+                                    </span>
+                                  )}
+                                </div>
                               )}
-                              {!isCompact && (
-                                <span className={cn(
-                                  'px-1.5 py-0.5 rounded font-bold uppercase text-[9px]',
-                                  (evt.status === 'completed' || evt.status === 'done')
-                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                                )}>
-                                  {(evt.status === 'completed' || evt.status === 'done') ? 'Finished' : 'Still Left'}
-                                </span>
+                            </>
+                          ) : (
+                            <>
+                              <h4 className="font-bold text-sm flex items-center gap-1.5 leading-tight flex-wrap">
+                                {getEventIcon(evt.source, evt.type)}
+                                {evt.ceoPriority && <PriorityBadge p={evt.ceoPriority} />}
+                                {evt.objectiveCode && <CodeChip code={evt.objectiveCode} size="xs" />}
+                                <span className={cn("line-clamp-2", isDone && "line-through text-text-secondary")}>{evt.cleanTitle || evt.title}</span>
+                              </h4>
+                              {isTask && (evt.projectName || evt.objectiveTitle || evt.status) && (
+                                <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
+                                  {evt.projectName && (
+                                    <span className="px-1.5 py-0.5 rounded font-semibold bg-accent-blue/10 text-accent-blue">
+                                      {evt.projectName}
+                                    </span>
+                                  )}
+                                  {evt.objectiveTitle && (
+                                    <span className="text-text-secondary truncate max-w-[260px]" title={evt.objectiveTitle}>
+                                      {evt.departmentCode ? `${evt.departmentCode} · ` : ''}{evt.objectiveTitle}
+                                    </span>
+                                  )}
+                                  <span className={cn(
+                                    'px-1.5 py-0.5 rounded font-bold uppercase text-[9px]',
+                                    isDone
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  )}>
+                                    {isDone ? 'Finished' : 'Still Left'}
+                                  </span>
+                                </div>
                               )}
-                            </div>
+                              {evt.extended_time && (
+                                <p className="text-[9px] font-bold px-1.5 py-0.5 rounded w-fit uppercase tracking-wider mt-1 bg-rose-500/10 text-rose-600 dark:text-rose-400">
+                                  + {evt.extended_time}h Extended
+                                </p>
+                              )}
+                              {evt.pushed_to_next_day && (
+                                <p className="text-[9px] font-bold px-1.5 py-0.5 rounded w-fit tracking-wider mt-1 bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                  {formatPushedRange(evt.pushed_from_date, evt.pushed_to_date || evt.date)}
+                                </p>
+                              )}
+                              {userName && <p className="text-[10px] opacity-80 font-bold uppercase tracking-wider">{userName}</p>}
+                              {evt.description && <p className="text-xs opacity-70 line-clamp-1">{evt.description}</p>}
+                            </>
                           )}
-                          {evt.extended_time && (
-                            <p className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded w-fit uppercase tracking-wider mt-1", isCompact ? "bg-white/20 text-white" : "bg-red-500/10 text-red-500")}>
-                              + {evt.extended_time}h Extended
-                            </p>
-                          )}
-                          {evt.pushed_to_next_day && (
-                            <p className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded w-fit tracking-wider mt-1", isCompact ? "bg-white/20 text-white" : "bg-orange-500/10 text-orange-600 dark:text-orange-400")}>
-                              {formatPushedRange(evt.pushed_from_date, evt.pushed_to_date || evt.date)}
-                            </p>
-                          )}
-                          {!isCompact && userName && <p className="text-[10px] opacity-80 font-bold uppercase tracking-wider">{userName}</p>}
-                          {!isCompact && evt.description && <p className="text-xs opacity-70 line-clamp-1">{evt.description}</p>}
                           {(evt.start_time || evt.time) && (
-                            <p className={`font-medium flex items-center gap-1 mt-1 opacity-90 ${isCompact ? 'text-[9px]' : 'text-[11px]'}`}>
-                              <Clock className="w-3 h-3" />
+                            <p className={cn("font-medium flex items-center gap-1 text-text-muted", isCompact ? 'text-[9.5px]' : 'text-[11px] mt-1')}>
+                              <Clock className="w-3 h-3 shrink-0" />
                               {evt.start_time || evt.time} {evt.end_time ? `- ${evt.end_time}` : ''}
                             </p>
                           )}
                           {!evt.start_time && evt.source === 'google_calendar' && evt.start && evt.end && (
-                            <p className={`font-medium flex items-center gap-1 mt-1 opacity-90 ${isCompact ? 'text-[9px]' : 'text-[11px]'}`}>
-                              <Clock className="w-3 h-3" />
+                            <p className={cn("font-medium flex items-center gap-1 text-text-muted", isCompact ? 'text-[9.5px]' : 'text-[11px] mt-1')}>
+                              <Clock className="w-3 h-3 shrink-0" />
                               {new Date(evt.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} - 
 {new Date(evt.end).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                             </p>
@@ -2478,23 +2500,41 @@ export default function PlannerPage() {
                     return (
                       <div className="w-full max-h-[75vh] overflow-y-auto pb-4 relative border border-border-subtle rounded-xl">
                         <div className="w-full flex flex-col min-w-[800px]">
-                          {/* Header Row */}
-                          <div className="grid border-b border-border-subtle pb-2 mb-4 sticky top-0 bg-surface-card z-10 pt-4" style={{ gridTemplateColumns: `4rem repeat(${teammates.length}, minmax(0, 1fr))` }}>
-                            <div className="bg-surface-card"></div>
-                            {teammates.map((tm, tmIdx) => {
-                               const bgColors = ['bg-blue-500 text-white', 'bg-purple-500 text-white', 'bg-orange-500 text-white', 'bg-emerald-500 text-white', 'bg-rose-500 text-white'];
-                               const colorClass = bgColors[tmIdx % bgColors.length];
-                               return (
-                                 <div key={tm.id} className={`mx-1 p-2 rounded-lg text-center text-xs font-bold uppercase tracking-wider truncate flex flex-col items-center justify-center gap-1 ${colorClass}`}>
-                                   <span>{tm.full_name.split(' ')[0]}</span>
-                                   {String(tm.id) !== String(userProfile?.id) && (
-                                     <a href={`/team-chat?createDirectChat=${tm.id}`} className="flex items-center gap-1 text-[9px] bg-white/20 hover:bg-white/30 px-2 py-0.5 rounded-full transition" title="Direct Message">
-                                       <MessageCircle className="w-3 h-3" /> Chat
-                                     </a>
-                                   )}
-                                 </div>
-                               );
-                            })}
+                          {/* Compact Status Legend + Header Row */}
+                          <div className="sticky top-0 bg-surface-card z-10 border-b border-border-subtle pt-3 pb-2 mb-3">
+                            <div className="flex flex-wrap items-center justify-end gap-3 px-4 pb-2 text-[10px] font-semibold text-text-secondary">
+                              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-blue-500" /> To Do</span>
+                              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-sky-500" /> In Progress</span>
+                              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-amber-500" /> Pushed</span>
+                              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-500" /> Extended</span>
+                              <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" /> Done</span>
+                            </div>
+                            <div className="grid" style={{ gridTemplateColumns: `4rem repeat(${teammates.length}, minmax(0, 1fr))` }}>
+                              <div className="bg-surface-card"></div>
+                              {teammates.map((tm, tmIdx) => {
+                                 const headerColors = [
+                                   { box: 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/25', dot: 'bg-blue-500' },
+                                   { box: 'bg-purple-500/10 text-purple-700 dark:text-purple-300 border-purple-500/25', dot: 'bg-purple-500' },
+                                   { box: 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/25', dot: 'bg-amber-500' },
+                                   { box: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/25', dot: 'bg-emerald-500' },
+                                   { box: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/25', dot: 'bg-rose-500' },
+                                 ];
+                                 const pal = headerColors[tmIdx % headerColors.length];
+                                 return (
+                                   <div key={tm.id} className={cn('mx-1 p-2 rounded-lg border text-center text-xs font-bold uppercase tracking-wider truncate flex flex-col items-center justify-center gap-1', pal.box)}>
+                                     <span className="inline-flex items-center gap-1.5">
+                                       <span className={cn('w-2 h-2 rounded-full shrink-0', pal.dot)} />
+                                       {tm.full_name.split(' ')[0]}
+                                     </span>
+                                     {String(tm.id) !== String(userProfile?.id) && (
+                                       <a href={`/team-chat?createDirectChat=${tm.id}`} className="flex items-center gap-1 text-[9px] bg-background-primary/80 hover:bg-background-primary border border-current/20 px-2 py-0.5 rounded-full transition" title="Direct Message">
+                                         <MessageCircle className="w-3 h-3" /> Chat
+                                       </a>
+                                     )}
+                                   </div>
+                                 );
+                              })}
+                            </div>
                           </div>
                           
                           {/* Untimed / Flexible Tasks & Deadlines Row (so uncompleted tasks without fixed time slots are always visible to CEO) */}
