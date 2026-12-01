@@ -27,7 +27,7 @@ import { DailyCheckinModal } from '@/components/DailyCheckinModal';
 import { NewTargetBanners, QuarterHero } from '@/components/QuarterGoalHero';
 import { Greeting } from '@/components/dashboard/Greeting';
 import { Entry, EntryRow, MyWork, QuickNotes, fromObjective, fromTask, isoDay, today } from '@/components/dashboard/Widgets';
-import { DeptCard, Panel, QuarterPills } from '@/components/targets/ui';
+import { DeptCard, Panel, QuarterPills, stripTaskCodePrefix } from '@/components/targets/ui';
 import { CompanyTargets } from '@/components/targets/CompanyTargets';
 import { MonthlyTargets } from '@/components/targets/MonthlyTargets';
 import { RunwayCard } from '@/components/runway/RunwayCard';
@@ -41,7 +41,7 @@ import { tasksService } from '@/services/tasks';
 import { meetingsService } from '@/services/meetings';
 import { projectsService } from '@/services/projects';
 import { usersService } from '@/services/users';
-import { departmentTargetsService, QuarterOverview } from '@/services/departmentTargets';
+import { departmentTargetsService, QuarterOverview, TaskLinkInfo } from '@/services/departmentTargets';
 import { prioritiesService, PriorityItem } from '@/services/timeline';
 import { PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
 import { CodeChip } from '@/components/timeline/CodeChip';
@@ -81,6 +81,7 @@ export default function DashboardPage() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [teammates, setTeammates] = useState<TeammateUser[]>([]);
+  const [taskLinksMap, setTaskLinksMap] = useState<Record<string, TaskLinkInfo>>({});
   
   // CEO View Mode: 'focus' (My Day) vs 'pulse' (Team Pulse)
   const [viewMode, setViewMode] = useState<'focus' | 'pulse'>('focus');
@@ -88,6 +89,7 @@ export default function DashboardPage() {
   // Modals & Panels
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
   const [planMyDayOpen, setPlanMyDayOpen] = useState(false);
+  const [planPriorityTarget, setPlanPriorityTarget] = useState<PriorityItem | null>(null);
   const [myDayAgendaFilter, setMyDayAgendaFilter] = useState<'today' | 'scheduled' | 'all'>('today');
   const [panel, setPanel] = useState<{ kind: 'task'; task: WCTask } | { kind: 'objective'; id: number } | null>(null);
   const [checkinOpen, setCheckinOpen] = useState(false);
@@ -99,13 +101,13 @@ export default function DashboardPage() {
   const [strategicOpen, setStrategicOpen] = useState(false);
   const [strategicTab, setStrategicTab] = useState<'targets' | 'departments' | 'runway'>('targets');
 
-  // Data Loading
+  // Data Loading (preserve previous state on transient network errors so priorities never disappear suddenly)
   const loadOverview = useCallback(() => { 
-    departmentTargetsService.overview().then(setOverview).catch(() => setOverview(null)); 
+    departmentTargetsService.overview().then(setOverview).catch(() => {}); 
   }, []);
 
   const loadCeoPriorities = useCallback(() => {
-    prioritiesService.mine().then(r => setCeoPriorities(r.items || [])).catch(() => setCeoPriorities([]));
+    prioritiesService.mine().then(r => { if (r && Array.isArray(r.items)) setCeoPriorities(r.items); }).catch(() => {});
   }, []);
 
   const loadTasks = useCallback(() => {
@@ -484,6 +486,7 @@ export default function DashboardPage() {
       objectiveTitle?: string;
       task?: WCTask;
       objectiveNode?: any;
+      rawItem?: PriorityItem;
     }> = [];
     const seenKeys = new Set<string>();
 
@@ -506,9 +509,11 @@ export default function DashboardPage() {
           ? Boolean(wcTask && (!wcTask.assigned_to_id || String(wcTask.assigned_to_id) === me))
           : Boolean(
               ov?.node && (
-                (ov.node.tasks || []).some((t: any) => !t.assignee?.id || String(t.assignee?.id) === me) ||
+                (ov.node.tasks || []).some((t: any) => !t.done && (!t.assignee?.id || String(t.assignee?.id) === me)) ||
                 (ov.node.children || []).some((c: any) =>
-                  !c.owner?.id || String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.assignee?.id || String(t.assignee?.id) === me)
+                  c.status !== 'done' && (
+                    !c.owner?.id || String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.done && (!t.assignee?.id || String(t.assignee?.id) === me))
+                  )
                 )
               )
             );
@@ -522,14 +527,16 @@ export default function DashboardPage() {
         rank: PRIO_RANK[pi.priority],
         kind: isTask ? 'task' : 'objective',
         id: itemId,
-        title: pi.full_code && !pi.title.startsWith(pi.full_code) ? `${pi.full_code} ${pi.title}` : pi.title,
+        title: isTask ? stripTaskCodePrefix(pi.title, pi.full_code) : (pi.full_code && !pi.title.startsWith(pi.full_code) ? `${pi.full_code} ${pi.title}` : pi.title),
         departmentName: pi.department?.name || ov?.deptName || 'General',
         ownerName: pi.owner?.name || 'Unassigned',
         date: pi.deadline ? String(pi.deadline).slice(0, 10) : null,
         status: pi.status,
         updatesCount: isTask ? (wcTask?.comments_count ?? 0) : (ov?.node?.update_count ?? (ov?.node?.updates?.length || 0)),
+        objectiveTitle: pi.parent_title ? `Under ${pi.parent_code ? `${pi.parent_code} ` : ''}${pi.parent_title}` : undefined,
         task: wcTask,
         objectiveNode: ov?.node,
+        rawItem: pi,
       });
     }
 
@@ -614,7 +621,7 @@ export default function DashboardPage() {
   // Map task ID -> CEO-assigned priority label (P1, P2, P3 ONLY) for Plan My Day ordering & warnings
   const priorityTaskRanks = useMemo(() => {
     const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
-    const map: Record<number, { label: string; rank: number; objectiveTitle?: string }> = {};
+    const map: Record<number, { label: string; rank: number; objectiveId?: number; objectiveTitle?: string }> = {};
 
     const assignFromNode = (node: any, inheritedPrio?: string | null) => {
       if (!node || !node.id) return;
@@ -629,7 +636,7 @@ export default function DashboardPage() {
             const rank = PRIO_RANK[effPrio];
             const prev = map[Number(t.id)];
             if (!t.done && (!prev || rank < prev.rank)) {
-              map[Number(t.id)] = { label: effPrio, rank, objectiveTitle: objLabel };
+              map[Number(t.id)] = { label: effPrio, rank, objectiveId: Number(node.id), objectiveTitle: objLabel };
             }
             if (Array.isArray(t.subtasks)) walkTasks(t.subtasks);
           }
@@ -671,6 +678,51 @@ export default function DashboardPage() {
 
     return map;
   }, [overview, allFlattenedTasks, ceoPriorities]);
+
+  // Same priority rank lookup including completed tasks so CEO Team Pulse always shows priority labels cleanly
+  const allPriorityTaskRanks = useMemo(() => {
+    const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+    const map: Record<number, { label: string; rank: number; objectiveId?: number; objectiveTitle?: string }> = { ...priorityTaskRanks };
+    const assignNode = (node: any, inheritedPrio?: string | null) => {
+      if (!node || !node.id) return;
+      const ownPrio = node.priority && PRIO_RANK[node.priority] ? node.priority : null;
+      const effPrio = ownPrio || (inheritedPrio && PRIO_RANK[inheritedPrio] ? inheritedPrio : null);
+      if (effPrio) {
+        const objLabel = node.full_code || node.title;
+        const walkTasks = (ts: any[]) => {
+          for (const t of ts || []) {
+            if (!t || !t.id) continue;
+            const rank = PRIO_RANK[effPrio];
+            const prev = map[Number(t.id)];
+            if (!prev || rank < prev.rank) {
+              map[Number(t.id)] = { label: effPrio, rank, objectiveId: Number(node.id), objectiveTitle: objLabel };
+            }
+            if (Array.isArray(t.subtasks)) walkTasks(t.subtasks);
+          }
+        };
+        walkTasks(node.tasks || []);
+      }
+      if (Array.isArray(node.children)) {
+        for (const sub of node.children) assignNode(sub, effPrio);
+      }
+    };
+    for (const dept of overview?.departments || []) {
+      for (const obj of dept.objectives_tree || []) assignNode(obj, null);
+    }
+    return map;
+  }, [overview, priorityTaskRanks]);
+
+  // Batch-load objective/department links for positive Task IDs when Director views Team Pulse
+  const taskIdsKey = useMemo(
+    () => allFlattenedTasks.filter(t => t.id > 0).map(t => t.id).slice(0, 400).join(','),
+    [allFlattenedTasks]
+  );
+  useEffect(() => {
+    if (!isDirector || !taskIdsKey) return;
+    const ids = taskIdsKey.split(',').map(Number).filter(Boolean);
+    if (!ids.length) return;
+    departmentTargetsService.taskLinks(ids).then(setTaskLinksMap).catch(() => {});
+  }, [isDirector, taskIdsKey]);
 
   // Priorities relevant to the signed-in user (own + unassigned) for Plan My Day scheduling prompts
   const myPrioritiesForPlanning = useMemo(() => {
@@ -817,6 +869,9 @@ export default function DashboardPage() {
           teammates={teammates}
           tasks={searchedTasks}
           meetings={meetings}
+          projects={projects}
+          priorityTaskRanks={allPriorityTaskRanks}
+          taskLinksMap={taskLinksMap}
           onOpenTaskPanel={t => setPanel({ kind: 'task', task: t })}
           onAssignToTeammate={handleAssignToTeammate}
           onRefresh={refreshAll}
@@ -985,15 +1040,32 @@ export default function DashboardPage() {
                               </div>
                             </button>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenPriority(item)}
-                            className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
-                          >
-                            <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now ? 'text-accent-red' : 'text-text-secondary')}>
-                              {item.date ? formatISTDate(item.date) : 'No deadline'}
-                            </span>
-                          </button>
+                          <div className="shrink-0 flex items-center gap-2">
+                            {item.rawItem && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setPlanPriorityTarget(item.rawItem!);
+                                  setPlanMyDayOpen(true);
+                                }}
+                                className="px-2 py-1 rounded-lg bg-accent-blue/10 hover:bg-accent-blue text-accent-blue hover:text-white border border-accent-blue/25 text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1"
+                                title="Plan this priority in Plan My Day"
+                              >
+                                <Sun size={11} />
+                                <span>Plan</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPriority(item)}
+                              className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
+                            >
+                              <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now ? 'text-accent-red' : 'text-text-secondary')}>
+                                {item.date ? formatISTDate(item.date) : 'No deadline'}
+                              </span>
+                            </button>
+                          </div>
                         </div>
 
                       {isExpanded && (
@@ -1221,7 +1293,7 @@ export default function DashboardPage() {
 
       <PlanMyDayModal
         isOpen={planMyDayOpen}
-        onClose={() => setPlanMyDayOpen(false)}
+        onClose={() => { setPlanMyDayOpen(false); setPlanPriorityTarget(null); }}
         overdueTasks={myOverdueTasks}
         allAssignedTasks={allFlattenedTasks}
         priorityRanks={priorityTaskRanks}
@@ -1233,6 +1305,7 @@ export default function DashboardPage() {
         onRefresh={refreshAll}
         onTaskPatched={patchTaskInState}
         onDonePlanning={() => setMyDayAgendaFilter('all')}
+        initialPlanPriority={planPriorityTarget}
       />
 
       <DailyCheckinModal 

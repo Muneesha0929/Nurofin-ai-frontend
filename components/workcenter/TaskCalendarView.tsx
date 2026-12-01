@@ -4,7 +4,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight, CalendarOff } from 'lucide-react';
 import { cn } from '@/utils/cn';
-import { CodeChip } from '@/components/timeline/CodeChip';
+import { stripTaskCodePrefix } from '@/components/targets/ui';
 import { isoDay } from '@/services/timeline';
 import { draggingIds, endTaskDrag, isTaskDrag, readDraggedIds, startTaskDrag } from './dnd';
 import type { TaskSelection } from './useTaskSelection';
@@ -58,6 +58,7 @@ export function TaskCalendarView({
     const done = t.status === 'completed' || t.status === 'done';
     const overdue = !done && t.deadline && t.deadline.slice(0, 10) < today;
     const code = codeOf(t.id);
+    const cleanTitle = stripTaskCodePrefix(t.title, code);
     return (
       <div
         key={t.id}
@@ -65,7 +66,7 @@ export function TaskCalendarView({
         draggable
         role="button"
         tabIndex={0}
-        title={`${code ? code + ' · ' : ''}${t.title}`}
+        title={cleanTitle}
         onDragStart={e => { startTaskDrag(e, t.id, selection.selected); }}
         onDragEnd={() => { endTaskDrag(); setOverDay(null); }}
         onClick={() => onSelectTask(t)}
@@ -76,8 +77,7 @@ export function TaskCalendarView({
         )}
       >
         <span className={cn('w-1.5 h-1.5 rounded-full shrink-0', dot(t.status))} />
-        {code && <CodeChip code={code} size="xs" />}
-        <span className={cn('truncate min-w-0 font-medium', done ? 'line-through text-text-secondary' : overdue ? 'text-accent-red' : 'text-text-primary')}>{t.title}</span>
+        <span className={cn('truncate min-w-0 font-medium', done ? 'line-through text-text-secondary' : overdue ? 'text-accent-red' : 'text-text-primary')}>{cleanTitle}</span>
       </div>
     );
   };

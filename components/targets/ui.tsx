@@ -4,6 +4,7 @@
 // so the Overview, Departments and Deadlines pages look like the prototype.
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { ChevronDown } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { Health, OverviewDepartment, PersonBrief, QuarterInfo } from '@/services/departmentTargets';
@@ -98,6 +99,7 @@ export function QuarterPills({ quarter }: { quarter: QuarterInfo }) {
 }
 
 export function DeptCard({ d, quarter, showTree = false }: { d: OverviewDepartment; quarter: QuarterInfo; showTree?: boolean }) {
+  const router = useRouter();
   const h = deptHealth(d.health);
   const [showDetails, setShowDetails] = useState(false);
   const allMembers = [
@@ -106,11 +108,23 @@ export function DeptCard({ d, quarter, showTree = false }: { d: OverviewDepartme
   ];
   const tree = d.objectives_tree || [];
   const prefix = deptPrefix(d);
+  const openDept = () => router.push(`/departments?id=${d.id}`);
 
   return (
-    <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 hover:border-border-active transition-all normal-case">
+    <div
+      role="link"
+      tabIndex={0}
+      onClick={openDept}
+      onKeyDown={e => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openDept();
+        }
+      }}
+      className="bg-background-secondary border border-border-subtle rounded-2xl p-4 flex flex-col gap-3 hover:border-border-active hover:border-accent-blue/50 cursor-pointer transition-all normal-case group"
+    >
       {/* 1. Department Name & Open Link */}
-      <Link href={`/departments?id=${d.id}`} className="flex items-center justify-between gap-2.5 group">
+      <Link href={`/departments?id=${d.id}`} onClick={e => e.stopPropagation()} className="flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[15px] font-extrabold text-text-primary group-hover:text-accent-blue transition-colors leading-tight truncate">{d.name}</span>
           {d.short_code && (
@@ -222,7 +236,7 @@ export function DeptCard({ d, quarter, showTree = false }: { d: OverviewDepartme
       {showTree && (
         <button
           type="button"
-          onClick={() => setShowDetails(v => !v)}
+          onClick={e => { e.stopPropagation(); setShowDetails(v => !v); }}
           className="text-[11px] font-semibold text-text-secondary hover:text-text-primary text-left pt-1 border-t border-border-subtle/60 cursor-pointer"
         >
           {showDetails ? 'Hide progress & members' : `Show progress & members (${allMembers.length})`}
@@ -329,4 +343,36 @@ export function scrollAndFlash(elId: string, tries = 25): () => void {
   };
   attempt(tries);
   return () => { stop = true; };
+}
+
+/**
+ * Strip leading objective/task numeric codes (e.g. "3.11 ", "3.11.1 - ", "PROD-3.11 ")
+ * when displaying a task name so code & department stay in metadata without cluttering the name.
+ */
+export function stripTaskCodePrefix(title?: string | null, code?: string | null): string {
+  if (!title) return '';
+  let out = String(title);
+  if (code) {
+    const escaped = String(code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`^\\s*${escaped}(?:\\s*[-–—:|]\\s*|\\s+)`, 'i'), '');
+  }
+  out = out.replace(/^\s*(?:[A-Za-z]{2,10}-)?\d+\.\d+(?:\.\d+)*(?:\s*[-–—:|]\s*|\s+)/, '');
+  return out.trim() || String(title);
+}
+
+/** Format "Pushed: 30 Nov → 01 Dec" (or "Pushed → 01 Dec" if source date wasn't recorded). */
+export function formatPushedRange(fromDate?: string | null, toDate?: string | null): string {
+  const fmt = (iso?: string | null) => {
+    if (!iso) return '';
+    const d = String(iso).slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
+    const dt = new Date(`${d}T12:00:00`);
+    return isNaN(dt.getTime()) ? d : dt.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' });
+  };
+  const f = fmt(fromDate);
+  const t = fmt(toDate);
+  if (f && t) return `Pushed: ${f} → ${t}`;
+  if (t) return `Pushed → ${t}`;
+  if (f) return `Pushed from ${f}`;
+  return 'Pushed';
 }

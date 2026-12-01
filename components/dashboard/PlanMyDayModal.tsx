@@ -34,6 +34,7 @@ import { CompleteTaskModal } from '@/components/CompleteTaskModal';
 export interface PriorityRankInfo {
   label: string;
   rank: number;
+  objectiveId?: number;
   objectiveTitle?: string;
 }
 
@@ -51,6 +52,7 @@ interface PlanMyDayModalProps {
   onTaskPatched?: (taskId: number, patch: Partial<WCTask>) => void;
   onDonePlanning?: () => void;
   currentUserId?: string;
+  initialPlanPriority?: PriorityItem | null;
 }
 
 const SLOTS = [
@@ -80,7 +82,7 @@ const getTaskPriorityMeta = (
   const mapped = priorityRanks?.[Number(t.id)];
   if (mapped && CEO_PRIO_RANK[mapped.label]) {
     const cls = CEO_PRIO_CLS[mapped.label] || CEO_PRIO_CLS.P3;
-    return { isPrioritySection: true, rank: mapped.rank, label: mapped.label, cls, objectiveTitle: mapped.objectiveTitle };
+    return { isPrioritySection: true, rank: mapped.rank, label: mapped.label, cls, objectiveId: mapped.objectiveId, objectiveTitle: mapped.objectiveTitle };
   }
   const directCeo = String((t as any).ceo_priority || '').trim().toUpperCase();
   if (CEO_PRIO_RANK[directCeo]) {
@@ -89,6 +91,7 @@ const getTaskPriorityMeta = (
       rank: CEO_PRIO_RANK[directCeo],
       label: directCeo,
       cls: CEO_PRIO_CLS[directCeo],
+      objectiveId: undefined as number | undefined,
       objectiveTitle: undefined,
     };
   }
@@ -99,6 +102,7 @@ const getTaskPriorityMeta = (
       rank: CEO_PRIO_RANK[pi.priority],
       label: pi.priority,
       cls: CEO_PRIO_CLS[pi.priority],
+      objectiveId: undefined as number | undefined,
       objectiveTitle: undefined,
     };
   }
@@ -107,6 +111,7 @@ const getTaskPriorityMeta = (
     rank: 99,
     label: '',
     cls: '',
+    objectiveId: undefined as number | undefined,
     objectiveTitle: undefined,
   };
 };
@@ -167,6 +172,7 @@ export function PlanMyDayModal({
   onTaskPatched,
   onDonePlanning,
   currentUserId,
+  initialPlanPriority,
 }: PlanMyDayModalProps) {
   const now = today();
   const tomorrow = useMemo(() => {
@@ -239,7 +245,25 @@ export function PlanMyDayModal({
     } catch {
       setRemindedIds(new Set());
     }
-  }, [isOpen, currentUserId, now]);
+    if (initialPlanPriority) {
+      const isTaskItem = initialPlanPriority.kind === 'task' || (initialPlanPriority.task_id != null && initialPlanPriority.task_id > 0);
+      if (isTaskItem && initialPlanPriority.task_id) {
+        const matchedTask = [...(allAssignedTasks || []), ...(overdueTasks || []), ...(todayTasks || [])]
+          .find(t => Number(t.id) === Number(initialPlanPriority.task_id));
+        if (matchedTask) {
+          setSchedulingTask(matchedTask);
+          setSlotDate(now);
+          setSlotStart((matchedTask.scheduled_start_time || '10:00').slice(0, 5));
+          setSlotEnd((matchedTask.scheduled_end_time || '11:00').slice(0, 5));
+        }
+      } else {
+        setSchedulingObjective(initialPlanPriority);
+        setSlotDate(now);
+        setSlotStart('10:00');
+        setSlotEnd('11:00');
+      }
+    }
+  }, [isOpen, currentUserId, now, initialPlanPriority]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -374,7 +398,10 @@ export function PlanMyDayModal({
         if (!CEO_PRIO_RANK[pi.priority] || pi.status === 'done' || pi.status === 'completed') return false;
         if (scheduledObjIdsLocally.has(pi.objective_id) || completedObjIdsLocally.has(pi.objective_id)) return false;
         const matchedTaskExists = priorityTasks.some(({ meta }) =>
-          Boolean(meta.objectiveTitle && (meta.objectiveTitle === pi.full_code || meta.objectiveTitle.includes(pi.full_code || pi.title)))
+          Boolean(
+            (meta.objectiveId != null && Number(meta.objectiveId) === Number(pi.objective_id)) ||
+            (meta.objectiveTitle && (meta.objectiveTitle === pi.full_code || meta.objectiveTitle === pi.title))
+          )
         );
         return !matchedTaskExists;
       })
@@ -528,9 +555,7 @@ export function PlanMyDayModal({
       setBusyTaskId(-schedulingObjective.objective_id);
       try {
         const created: any = await workcenterService.createTask({
-          title: schedulingObjective.full_code
-            ? `${schedulingObjective.full_code}: ${schedulingObjective.title}`
-            : schedulingObjective.title,
+          title: schedulingObjective.title,
           priority: 'medium',
           ...(isCeo ? { ceo_priority: schedulingObjective.priority } : {}),
           assigned_to_id: currentUserId ? Number(currentUserId) : undefined,
@@ -545,7 +570,7 @@ export function PlanMyDayModal({
           const hydratedTask: WCTask = {
             ...(created?.data || created),
             id: Number(newId),
-            title: created?.title || (schedulingObjective.full_code ? `${schedulingObjective.full_code}: ${schedulingObjective.title}` : schedulingObjective.title),
+            title: created?.title || schedulingObjective.title,
             status: created?.status || 'todo',
             priority: created?.priority || 'medium',
             ceo_priority: schedulingObjective.priority,
@@ -1253,12 +1278,17 @@ export function PlanMyDayModal({
                                 </div>
                                 <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-0.5">
                                   <span className="text-accent-blue font-medium">{pi.department?.name || 'Priority Objective'}</span>
+                                  {pi.parent_title && (
+                                    <span className="text-text-secondary">
+                                      under {pi.parent_code ? `${pi.parent_code} ` : ''}{pi.parent_title}
+                                    </span>
+                                  )}
                                   {pi.deadline && (
                                     <span className="inline-flex items-center gap-0.5">
                                       <Calendar size={10} /> {String(pi.deadline).slice(0, 10)}
                                     </span>
                                   )}
-                                  <span className="text-amber-700 dark:text-amber-300 font-medium">Priority objective — schedule your time slot</span>
+                                  <span className="text-amber-700 dark:text-amber-300 font-medium">Priority sub-objective — schedule your time slot</span>
                                 </div>
                               </div>
                             </div>
@@ -1271,7 +1301,7 @@ export function PlanMyDayModal({
                               >
                                 <Sun size={11} /> Schedule Priority
                               </button>
-                              {canManageObjective(pi.department?.id) && (
+                              {(canManageObjective(pi.department?.id) || (pi.owner?.id != null && String(pi.owner.id) === String(currentUserId))) && (
                                 <button
                                   type="button"
                                   disabled={busyTaskId === -pi.objective_id}

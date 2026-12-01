@@ -151,7 +151,9 @@ function P1Modal({ items, reduce, onGotIt, onOpen }: { items: PriorityItem[]; re
                   <button type="button" onClick={() => onOpen(i)} className="min-w-0 flex-1 text-left rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-blue/40">
                     <span className="block text-[13.5px] font-semibold text-text-primary leading-snug break-words">{i.title}</span>
                     <span className="block text-[12px] text-text-secondary mt-0.5">
-                      {i.department.name}{i.deadline ? ` · due ${fmtDay(i.deadline)}` : ''}
+                      {i.department.name}
+                      {i.parent_title ? ` · under ${i.parent_code ? `${i.parent_code} ` : ''}${i.parent_title}` : ''}
+                      {i.deadline ? ` · due ${fmtDay(i.deadline)}` : ''}
                       {i.owner ? ` · ${i.owner.name}` : ''}
                     </span>
                   </button>
@@ -302,6 +304,11 @@ function ToastCard({ item, reduce, paused, onClose, onOpen }: { item: PriorityIt
           <span className="text-[11px] text-text-secondary">{item.priority === 'P2' ? 'High priority for you' : 'New priority for you'}</span>
         </span>
         <span className="block text-[13px] font-semibold text-text-primary leading-snug line-clamp-2 break-words">{item.title}</span>
+        {item.parent_title && (
+          <span className="block text-[11px] text-text-secondary truncate mt-0.5">
+            Under {item.parent_code ? `${item.parent_code} ` : ''}{item.parent_title}
+          </span>
+        )}
         <span className="flex items-center gap-1.5 mt-1 text-[11.5px] text-text-secondary">
           <span className="font-mono font-semibold">{item.full_code}</span>
           <span aria-hidden>·</span>

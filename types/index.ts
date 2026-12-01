@@ -103,6 +103,8 @@ export interface Task {
   scheduledEndTime?: string;
   extended_time?: number;
   pushed_to_next_day?: boolean;
+  pushed_from_date?: string | null;
+  pushed_to_date?: string | null;
   comments?: TaskComment[];
 }
 

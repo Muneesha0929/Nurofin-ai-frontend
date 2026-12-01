@@ -7,6 +7,7 @@ import { ObjectivesBoard } from '@/components/targets/ObjectivesBoard';
 import { ObjectiveTasks } from '@/components/targets/ObjectiveTasks';
 import { ObjectivePanel } from '@/components/SidePanel';
 import { CodeChip } from '@/components/timeline/CodeChip';
+import { stripTaskCodePrefix } from '@/components/targets/ui';
 import { ExtendDeadlineDialog, ExtendResult } from '@/components/timeline/ExtendDeadlineDialog';
 import { TimelineList } from '@/components/timeline/TimelineList';
 import { UpdateComposer } from '@/components/timeline/DeadlineBadge';
@@ -2957,7 +2958,7 @@ function RecursiveWorkcenterSubtaskList({
               style={{ paddingLeft: `${Math.min(24, Math.max(8, (depth - 1) * 10 + 8))}px` }}
             >
               {/* Desktop columns layout */}
-              <div className="hidden lg:flex items-center w-full gap-2 2xl:gap-4 min-w-[1148px] 2xl:min-w-[1308px]">
+              <div className="hidden lg:flex items-center w-full gap-2 2xl:gap-4 min-w-[960px] 2xl:min-w-[1100px]">
                 {/* 1. Title */}
                 <div className="flex-1 min-w-[180px] flex items-center gap-2 pr-3 pl-2">
                   {onMoveTaskToParent && (
@@ -2966,31 +2967,7 @@ function RecursiveWorkcenterSubtaskList({
                     </span>
                   )}
                   <div className={cn("w-3.5 h-3.5 rounded border flex items-center justify-center text-[9px] font-bold flex-shrink-0", isCompleted ? "bg-accent-green border-accent-green text-white" : "border-text-muted/40 text-transparent")}>✓</div>
-                  <span title={st.title} className={cn("font-medium line-clamp-2 break-words", isCompleted && "line-through text-text-muted")}>{st.title}</span>
-                </div>
-
-                {/* 1.2 Code */}
-                <div className="w-[104px] flex-shrink-0 text-[10px]">
-                  {linkCode(linkInfo) ? <CodeChip code={linkCode(linkInfo)} /> : <span className="text-text-muted">—</span>}
-                </div>
-
-                {/* 1.3 Department */}
-                <div className="w-24 flex-shrink-0 text-[10px]">
-                  {linkInfo ? (
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        onOpenObjective?.(linkInfo.objective_id);
-                      }}
-                      title={`${linkInfo.department.name}: ${linkInfo.title} (click to view full objective, descriptions & follow-ups)`}
-                      className="font-mono text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 inline-block cursor-pointer truncate max-w-full"
-                    >
-                      {getDeptDisplayCode(linkInfo.department)}
-                    </button>
-                  ) : (
-                    <span className="text-text-muted">—</span>
-                  )}
+                  <span title={stripTaskCodePrefix(st.title, linkCode(linkInfo))} className={cn("font-medium line-clamp-2 break-words", isCompleted && "line-through text-text-muted")}>{stripTaskCodePrefix(st.title, linkCode(linkInfo))}</span>
                 </div>
 
                 {/* 1.5 Description */}
@@ -3123,13 +3100,12 @@ function RecursiveWorkcenterSubtaskList({
               <div className="flex flex-col lg:hidden w-full gap-2.5">
                 <div className="flex items-center gap-2">
                   <div className={cn("w-3.5 h-3.5 rounded border flex items-center justify-center text-[9px] font-bold flex-shrink-0", isCompleted ? "bg-accent-green border-accent-green text-white" : "border-text-muted/40 text-transparent")}>✓</div>
-                  <span title={st.title} className={cn("font-medium line-clamp-2 break-words text-text-primary", isCompleted && "line-through text-text-muted")}>{st.title}</span>
+                  <span title={stripTaskCodePrefix(st.title, linkCode(linkInfo))} className={cn("font-medium line-clamp-2 break-words text-text-primary", isCompleted && "line-through text-text-muted")}>{stripTaskCodePrefix(st.title, linkCode(linkInfo))}</span>
                 </div>
 
                 {st.description && <div className="text-[10px] text-text-muted/80 italic pl-5">{st.description}</div>}
 
                 <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-text-muted pl-5">
-                  <CodeChip code={linkCode(linkInfo)} size="xs" />
                   {st.start_date && <span>Start: {st.start_date}</span>}
                   <RowDeadline task={st} label={linkCode(linkInfo)} onChanged={onRefresh} />
                   {st.assigned_to_name && <span className="font-bold text-text-secondary">Assigned: {st.assigned_to_name}</span>}
@@ -3357,10 +3333,8 @@ function GroupedTaskFeed({
               <div className="divide-y divide-border-subtle/50 bg-background-primary overflow-x-auto scrollbar-thin">
                 {/* Column Headers Row */}
                 {colTasks.length > 0 && (
-                  <div className="hidden lg:flex items-center p-3.5 bg-background-secondary/40 border-b border-border-subtle text-[9px] 2xl:text-[10px] font-extrabold text-text-muted uppercase tracking-normal 2xl:tracking-wider select-none box-content gap-1 min-[1366px]:gap-1.5 2xl:gap-4 min-w-[1248px] min-[1366px]:min-w-[1352px] 2xl:min-w-[1564px]">
+                  <div className="hidden lg:flex items-center p-3.5 bg-background-secondary/40 border-b border-border-subtle text-[9px] 2xl:text-[10px] font-extrabold text-text-muted uppercase tracking-normal 2xl:tracking-wider select-none box-content gap-1 min-[1366px]:gap-1.5 2xl:gap-4 min-w-[1040px] min-[1366px]:min-w-[1140px] 2xl:min-w-[1320px]">
                     <div className="flex-1 min-w-[200px] min-[1366px]:min-w-[230px] pr-2 min-[1366px]:pr-4">Task & Project</div>
-                    <div className="w-[104px] min-[1366px]:w-28 flex-shrink-0">Code</div>
-                    <div className="w-24 min-[1366px]:w-28 flex-shrink-0">Department</div>
                     <div className="w-16 min-[1366px]:w-[72px] 2xl:w-20 flex-shrink-0">Start Date</div>
                     <div className="w-[132px] flex-shrink-0">Deadline</div>
                     <div className="w-[124px] min-[1366px]:w-[132px] flex-shrink-0" title="The day the work was actually finished">Finished on</div>
@@ -3429,7 +3403,7 @@ function GroupedTaskFeed({
                       )}
                       {/* Main Task Metadata Row */}
                       {/* Desktop Aligned Row */}
-                      <div className="hidden lg:flex items-center w-full gap-1 min-[1366px]:gap-1.5 2xl:gap-4 min-w-[1248px] min-[1366px]:min-w-[1352px] 2xl:min-w-[1564px]">
+                      <div className="hidden lg:flex items-center w-full gap-1 min-[1366px]:gap-1.5 2xl:gap-4 min-w-[1040px] min-[1366px]:min-w-[1140px] 2xl:min-w-[1320px]">
                         {/* 1. Title & Project (drag/select hidden until hovered or selected so full task name stays clear) */}
                         <div className="flex-1 min-w-[200px] min-[1366px]:min-w-[230px] pr-2 min-[1366px]:pr-4 relative">
                           <div className="flex items-start gap-1.5">
@@ -3459,8 +3433,8 @@ function GroupedTaskFeed({
                                 </span>
                               </div>
                             )}
-                            <h4 title={task.title} className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-snug line-clamp-2 break-words">
-                              {task.title}
+                            <h4 title={stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))} className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-snug line-clamp-2 break-words">
+                              {stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}
                             </h4>
                           </div>
                           {task.description && (
@@ -3481,7 +3455,7 @@ function GroupedTaskFeed({
                             {task.parent_title && (
                               <span className="inline-flex items-center gap-1 text-[9px] font-bold text-accent-purple bg-accent-purple/5 border border-accent-purple/10 px-2 py-0.5 rounded-full">
                                 <span className="w-1.5 h-1.5 rounded-full bg-accent-purple animate-pulse" />
-                                Subtask of: {task.parent_title}
+                                Subtask of: {stripTaskCodePrefix(task.parent_title)}
                               </span>
                             )}
                             {task.project_name && (
@@ -3491,41 +3465,6 @@ function GroupedTaskFeed({
                               </span>
                             )}
                           </div>
-                        </div>
-
-                        {/* 1.4 Code (Project / Objective hierarchical code) */}
-                        <div className="w-[104px] min-[1366px]:w-28 flex-shrink-0">
-                          {(() => {
-                            const code = linkCode(taskLinksMap[String(task.id)]);
-                            return code ? <CodeChip code={code} /> : <span className="text-[10px] text-text-muted">—</span>;
-                          })()}
-                        </div>
-
-                        {/* 1.5 Department (Clickable to open full objective, descriptions & follow-ups) */}
-                        <div className="w-24 min-[1366px]:w-28 flex-shrink-0">
-                          {(() => {
-                            const link = taskLinksMap[String(task.id)];
-                            if (!link) return <span className="text-[10px] text-text-muted">—</span>;
-                            const dCode = getDeptDisplayCode(link.department);
-                            return (
-                              <button
-                                type="button"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  onOpenObjective?.(link.objective_id);
-                                }}
-                                title={`Click to view ${link.department.name} → ${link.objective_code || ''} ${link.title} (with descriptions & follow-ups)`}
-                                className="flex flex-col gap-0.5 text-left group/dept cursor-pointer max-w-full"
-                              >
-                                <span className="inline-flex items-center gap-1 w-fit font-mono text-[9.5px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-500/10 group-hover/dept:bg-indigo-600 group-hover/dept:text-white text-indigo-600 dark:text-indigo-400 transition-colors">
-                                  {dCode}
-                                </span>
-                                <span className="text-[9px] text-text-secondary group-hover/dept:text-accent-blue truncate max-w-[105px]">
-                                  {link.objective_code ? `${link.objective_code} ` : ''}{link.title}
-                                </span>
-                              </button>
-                            );
-                          })()}
                         </div>
 
                         {/* 2. Start Date */}
@@ -3705,15 +3644,14 @@ function GroupedTaskFeed({
                         {/* Title Block */}
                         <div className="min-w-0">
                           <h4 className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-normal break-words">
-                            {task.title}
+                            {stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}
                           </h4>
                           <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                            <CodeChip code={linkCode(taskLinksMap[String(task.id)])} />
                             <TaskFeatureChips taskId={task.id} />
                             {task.parent_title && (
                               <span className="inline-flex items-center gap-1 text-[9px] font-bold text-accent-purple bg-accent-purple/5 border border-accent-purple/10 px-2 py-0.5 rounded-full">
                                 <span className="w-1.5 h-1.5 rounded-full bg-accent-purple animate-pulse" />
-                                Subtask of: {task.parent_title}
+                                Subtask of: {stripTaskCodePrefix(task.parent_title)}
                               </span>
                             )}
                             {task.project_name && (
@@ -3938,8 +3876,6 @@ function TaskTableView({
               />
             </TableHead>
             <TableHead className={th}>Title</TableHead>
-            <TableHead className={th}>Code</TableHead>
-            <TableHead className={th}>Department</TableHead>
             <TableHead className={th}>Assignee</TableHead>
             <TableHead className={th}>Project</TableHead>
             <TableHead className={th}>Priority</TableHead>
@@ -3977,33 +3913,8 @@ function TaskTableView({
                 />
               </TableCell>
               <TableCell className="font-bold text-xs min-w-[200px]">
-                <div>{task.title}</div>
+                <div>{stripTaskCodePrefix(task.title, code)}</div>
                 {task.description && <div className="text-[10.5px] font-normal text-text-secondary line-clamp-1 mt-0.5">{task.description}</div>}
-              </TableCell>
-              <TableCell>
-                {code ? <CodeChip code={code} /> : <span className="text-[11px] text-text-muted">—</span>}
-              </TableCell>
-              <TableCell>
-                {link ? (
-                  <button
-                    type="button"
-                    onClick={e => {
-                      e.stopPropagation();
-                      onOpenObjective?.(link.objective_id);
-                    }}
-                    title="Click to inspect Department, Objectives, Descriptions & Follow-ups"
-                    className="flex flex-col gap-0.5 text-left cursor-pointer group/tbl"
-                  >
-                    <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-indigo-500/10 group-hover/tbl:bg-indigo-600 group-hover/tbl:text-white text-indigo-600 dark:text-indigo-400 w-fit transition-colors">
-                      {dCode}
-                    </span>
-                    <span className="text-[10px] text-text-secondary group-hover/tbl:text-accent-blue truncate max-w-[140px]" title={link.title}>
-                      {link.objective_code ? `${link.objective_code} ` : ''}{link.title}
-                    </span>
-                  </button>
-                ) : (
-                  <span className="text-[11px] text-text-muted">—</span>
-                )}
               </TableCell>
               <TableCell>
                 {task.assigned_to_name ? (
@@ -5523,16 +5434,18 @@ function CreateEditTaskDialog({
     setSubtasks(newSubtasks);
   };
 
+  const initialCeoPriority: Priority | '' = ((task as any)?.ceo_priority as Priority) || '';
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form.title.trim()) return;
     const { ceo_priority: formCeoPriority, ...formRest } = form;
+    const sendCeoPriority = isCeo && (!isEdit || formCeoPriority !== initialCeoPriority);
     setSaving(true);
     setSaveError('');
     try {
       await onSave({
         ...formRest,
-        ...(isCeo ? { ceo_priority: formCeoPriority || null } : {}),
+        ...(sendCeoPriority ? { ceo_priority: formCeoPriority || null } : {}),
         assigned_to_id: form.assigned_to_id ? Number(form.assigned_to_id) : 0,
         reviewer_id: form.reviewer_id ? Number(form.reviewer_id) : 0,
         project_id: form.project_id ? Number(form.project_id) : 0,
