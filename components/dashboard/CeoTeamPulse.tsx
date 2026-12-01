@@ -30,6 +30,8 @@ interface CeoTeamPulseProps {
   projects?: Project[];
   priorityTaskRanks?: Record<number, { label: string; rank: number; objectiveId?: number; objectiveTitle?: string }>;
   taskLinksMap?: Record<string, TaskLinkInfo>;
+  initialPriorityFilter?: 'all' | 'any_ceo' | 'P1' | 'P2' | 'P3';
+  initialSearchQuery?: string;
   onOpenTaskPanel: (t: WCTask) => void;
   onAssignToTeammate: (user: TeammateUser) => void;
   onRefresh?: () => void;
@@ -76,6 +78,8 @@ export function CeoTeamPulse({
   projects = [],
   priorityTaskRanks = {},
   taskLinksMap = {},
+  initialPriorityFilter = 'all',
+  initialSearchQuery,
   onOpenTaskPanel,
   onAssignToTeammate,
   onRefresh,
@@ -89,18 +93,36 @@ export function CeoTeamPulse({
   }, []);
 
   const [selectedDate, setSelectedDate] = useState<string>(now);
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearchQuery || '');
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [selectedEmpId, setSelectedEmpId] = useState<string>('all');
   const [selectedProjectId, setSelectedProjectId] = useState<string>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'any_ceo' | 'P1' | 'P2' | 'P3'>(initialPriorityFilter);
   const [statusFilter, setStatusFilter] = useState<'all' | 'open' | 'completed'>('all');
   const [noteTaskId, setNoteTaskId] = useState<number | null>(null);
   const [noteText, setNoteText] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
 
+  React.useEffect(() => {
+    setPriorityFilter(initialPriorityFilter);
+  }, [initialPriorityFilter]);
+
+  React.useEffect(() => {
+    if (initialSearchQuery !== undefined) {
+      setSearch(initialSearchQuery);
+    }
+  }, [initialSearchQuery]);
+
   const isViewingToday = selectedDate === now;
   const isViewingYesterday = selectedDate === yesterday;
-  const dateLabel = isViewingToday ? 'Today' : isViewingYesterday ? 'Yesterday' : formatISTDate(selectedDate);
+  const isPriorityScoped = priorityFilter !== 'all';
+  const dateLabel = isPriorityScoped
+    ? (priorityFilter === 'any_ceo' ? 'All P1–P3 Priorities' : `${priorityFilter} Priority`)
+    : isViewingToday
+      ? 'Today'
+      : isViewingYesterday
+        ? 'Yesterday'
+        : formatISTDate(selectedDate);
 
   const currentTime = new Date();
   const currentMins = currentTime.getHours() * 60 + currentTime.getMinutes();
@@ -108,35 +130,98 @@ export function CeoTeamPulse({
   const effectiveSearch = (search || searchQuery || '').trim().toLowerCase();
   const departments = Array.from(new Set(teammates.map(u => u.department).filter(Boolean))) as string[];
 
+  const resolvePriorityLabel = (t: WCTask): string | null => {
+    const direct = (t as any).ceo_priority;
+    if (direct && ['P1', 'P2', 'P3'].includes(String(direct).toUpperCase())) return String(direct).toUpperCase();
+    const linked = priorityTaskRanks[Number(t.id)]?.label;
+    return linked || null;
+  };
+
+  const prioSortWeight = (t: WCTask) => {
+    const lbl = resolvePriorityLabel(t);
+    return lbl === 'P1' ? 1 : lbl === 'P2' ? 2 : lbl === 'P3' ? 3 : 9;
+  };
+
   const matchesProject = (t: WCTask) => {
     if (selectedProjectId === 'all') return true;
     if (selectedProjectId === 'general') return !t.project_id && !t.project_name;
     return String(t.project_id || '') === selectedProjectId;
   };
 
+  const matchesPriorityFilter = (t: WCTask) => {
+    const lbl = resolvePriorityLabel(t);
+    if (priorityFilter === 'all') return true;
+    if (priorityFilter === 'any_ceo') return lbl === 'P1' || lbl === 'P2' || lbl === 'P3';
+    return lbl === priorityFilter;
+  };
+
+  const matchesUserSearch = (u: TeammateUser) => {
+    if (!effectiveSearch) return true;
+    return (
+      u.name.toLowerCase().includes(effectiveSearch) ||
+      Boolean(u.role && u.role.toLowerCase().includes(effectiveSearch)) ||
+      Boolean(u.department && u.department.toLowerCase().includes(effectiveSearch))
+    );
+  };
+
+  const matchesTaskSearch = (t: WCTask) => {
+    if (!effectiveSearch) return true;
+    const lbl = resolvePriorityLabel(t) || '';
+    const link = taskLinksMap[String(t.id)];
+    const objTitle = priorityTaskRanks[Number(t.id)]?.objectiveTitle || '';
+    const hay = `${lbl} ${link?.full_code || ''} ${link?.objective_full_code || ''} ${link?.title || ''} ${objTitle} ${t.title || ''} ${t.project_name || ''} ${t.assigned_to_name || ''}`.toLowerCase();
+    return hay.includes(effectiveSearch);
+  };
+
+  const candidateTasksForDateOrPriority = useMemo(() => {
+    return tasks.filter(t => {
+      if (!matchesProject(t) || !matchesPriorityFilter(t)) return false;
+      if (isPriorityScoped) return true;
+      return isDoneStatus(t.status) ? isCompletedOnDate(t, selectedDate) : isOpenOnDate(t, selectedDate);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, selectedDate, selectedProjectId, priorityFilter, priorityTaskRanks]);
+
   const filteredTeammates = teammates.filter(u => {
     if (selectedEmpId !== 'all' && String(u.id) !== selectedEmpId) return false;
-    const matchesSearch =
-      !effectiveSearch ||
-      u.name.toLowerCase().includes(effectiveSearch) ||
-      (u.role && u.role.toLowerCase().includes(effectiveSearch)) ||
-      (u.department && u.department.toLowerCase().includes(effectiveSearch));
-    const matchesDept = selectedDept === 'all' || u.department === selectedDept;
-    return matchesSearch && matchesDept;
+    if (selectedDept !== 'all' && u.department !== selectedDept) return false;
+    const userTasks = candidateTasksForDateOrPriority.filter(t => String(t.assigned_to_id) === String(u.id));
+    const hasMatchingTask = effectiveSearch
+      ? userTasks.some(t => matchesTaskSearch(t))
+      : userTasks.length > 0;
+    if (isPriorityScoped && selectedEmpId === 'all' && !hasMatchingTask) return false;
+    if (!effectiveSearch) return true;
+    return matchesUserSearch(u) || hasMatchingTask;
   });
 
   const visibleMemberIds = useMemo(() => new Set(filteredTeammates.map(u => String(u.id))), [filteredTeammates]);
 
-  const teamInProgressDate = useMemo(
-    () => tasks.filter(t => visibleMemberIds.has(String(t.assigned_to_id)) && matchesProject(t) && isOpenOnDate(t, selectedDate)),
+  const teammateById = useMemo(() => {
+    const m = new Map<string, TeammateUser>();
+    for (const u of teammates) m.set(String(u.id), u);
+    return m;
+  }, [teammates]);
+
+  const visibleScopedTasks = useMemo(() => {
+    return candidateTasksForDateOrPriority.filter(t => {
+      const uid = String(t.assigned_to_id || '');
+      if (!visibleMemberIds.has(uid)) return false;
+      if (!effectiveSearch) return true;
+      const owner = teammateById.get(uid);
+      if (owner && matchesUserSearch(owner)) return true;
+      return matchesTaskSearch(t);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tasks, visibleMemberIds, selectedDate, selectedProjectId]
+  }, [candidateTasksForDateOrPriority, visibleMemberIds, effectiveSearch, teammateById]);
+
+  const teamInProgressDate = useMemo(
+    () => visibleScopedTasks.filter(t => !isDoneStatus(t.status)),
+    [visibleScopedTasks]
   );
 
   const teamCompletedDate = useMemo(
-    () => tasks.filter(t => visibleMemberIds.has(String(t.assigned_to_id)) && matchesProject(t) && isCompletedOnDate(t, selectedDate)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [tasks, visibleMemberIds, selectedDate, selectedProjectId]
+    () => visibleScopedTasks.filter(t => isDoneStatus(t.status)),
+    [visibleScopedTasks]
   );
 
   const teamMeetingsDate = useMemo(
@@ -144,14 +229,13 @@ export function CeoTeamPulse({
     [meetings, selectedDate]
   );
 
-  // Project progress breakdown for the chosen date (all projects with activity on selectedDate)
+  // Project progress breakdown for the chosen date (or active priority filter)
   const projectBreakdown = useMemo(() => {
     const counts = new Map<string, { id: string; name: string; open: number; done: number }>();
-    const allForDate = [
-      ...tasks.filter(t => visibleMemberIds.has(String(t.assigned_to_id)) && isOpenOnDate(t, selectedDate)).map(t => ({ t, done: false })),
-      ...tasks.filter(t => visibleMemberIds.has(String(t.assigned_to_id)) && isCompletedOnDate(t, selectedDate)).map(t => ({ t, done: true })),
-    ];
-    for (const { t, done } of allForDate) {
+    for (const t of tasks) {
+      if (!visibleMemberIds.has(String(t.assigned_to_id)) || !matchesPriorityFilter(t)) continue;
+      if (!isPriorityScoped && !(isDoneStatus(t.status) ? isCompletedOnDate(t, selectedDate) : isOpenOnDate(t, selectedDate))) continue;
+      const done = isDoneStatus(t.status);
       const pid = t.project_id ? String(t.project_id) : 'general';
       const pname = t.project_name || projects.find(p => String(p.id) === pid)?.name || 'General';
       const entry = counts.get(pid) || { id: pid, name: pname, open: 0, done: 0 };
@@ -160,7 +244,8 @@ export function CeoTeamPulse({
       counts.set(pid, entry);
     }
     return Array.from(counts.values()).sort((a, b) => (b.open + b.done) - (a.open + a.done));
-  }, [tasks, projects, visibleMemberIds, selectedDate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tasks, projects, visibleMemberIds, selectedDate, priorityFilter]);
 
   const sendCeoInstruction = async (task: WCTask, customMessage?: string) => {
     const content = (customMessage ?? noteText).trim();
@@ -177,18 +262,6 @@ export function CeoTeamPulse({
     } finally {
       setSendingNote(false);
     }
-  };
-
-  const resolvePriorityLabel = (t: WCTask): string | null => {
-    const direct = (t as any).ceo_priority;
-    if (direct && ['P1', 'P2', 'P3'].includes(String(direct).toUpperCase())) return String(direct).toUpperCase();
-    const linked = priorityTaskRanks[Number(t.id)]?.label;
-    return linked || null;
-  };
-
-  const prioSortWeight = (t: WCTask) => {
-    const lbl = resolvePriorityLabel(t);
-    return lbl === 'P1' ? 1 : lbl === 'P2' ? 2 : lbl === 'P3' ? 3 : 9;
   };
 
   return (
@@ -276,19 +349,35 @@ export function CeoTeamPulse({
           </div>
         </div>
 
-        {/* Employee / Department / Project Filters */}
+        {/* Employee / Department / Project / Priority Filters */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-52">
+            <div className="relative flex-1 sm:w-60">
               <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary" />
               <input
                 type="text"
                 value={search}
                 onChange={e => setSearch(e.target.value)}
-                placeholder="Search employee..."
+                placeholder="Search employee, P1/P2/P3 or code..."
                 className="w-full pl-8 pr-3 py-1.5 bg-background-primary border border-border-subtle focus:border-accent-blue rounded-xl text-xs text-text-primary outline-none"
               />
             </div>
+
+            <select
+              value={priorityFilter}
+              onChange={e => setPriorityFilter(e.target.value as any)}
+              aria-label="Filter by priority"
+              className={cn(
+                'px-2.5 py-1.5 bg-background-primary border rounded-xl text-xs outline-none font-semibold',
+                priorityFilter !== 'all' ? 'border-accent-blue text-accent-blue' : 'border-border-subtle text-text-primary'
+              )}
+            >
+              <option value="all">All Tasks ({selectedDate === now ? 'Today' : formatISTDate(selectedDate)})</option>
+              <option value="any_ceo">CEO Priorities Only (P1–P3)</option>
+              <option value="P1">P1 Only</option>
+              <option value="P2">P2 Only</option>
+              <option value="P3">P3 Only</option>
+            </select>
 
             <select
               value={selectedEmpId}
@@ -331,7 +420,7 @@ export function CeoTeamPulse({
           </div>
 
           <span className="text-xs text-text-secondary">
-            Showing {filteredTeammates.length} member{filteredTeammates.length !== 1 ? 's' : ''} · {dateLabel} ({selectedDate})
+            Showing {filteredTeammates.length} member{filteredTeammates.length !== 1 ? 's' : ''} · {isPriorityScoped ? `${dateLabel} across schedule` : `${dateLabel} (${selectedDate})`}
           </span>
         </div>
 
@@ -537,8 +626,11 @@ export function CeoTeamPulse({
                                 </div>
                               </button>
 
-                              <span className="font-mono text-[10.5px] font-bold text-accent-blue shrink-0">
-                                {t.scheduled_start_time ? `${t.scheduled_start_time}–${t.scheduled_end_time || ''}` : 'Anytime'}
+                              <span className="font-mono text-[10.5px] font-bold text-accent-blue shrink-0 text-right">
+                                {isPriorityScoped && t.scheduled_date ? `${formatISTDate(t.scheduled_date)} · ` : ''}
+                                {t.scheduled_start_time
+                                  ? `${t.scheduled_start_time}–${t.scheduled_end_time || ''}`
+                                  : (t.scheduled_date ? formatISTDate(t.scheduled_date) : 'Not scheduled')}
                               </span>
                             </div>
 
@@ -617,6 +709,9 @@ export function CeoTeamPulse({
                               <span className="flex items-center gap-1.5 flex-wrap">
                                 {pLabel && <PriorityBadge p={pLabel} />}
                                 <span className="text-xs font-semibold text-text-primary line-through break-words">{cleanTitle}</span>
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-bold">
+                                  Already Completed
+                                </span>
                               </span>
                               {(projName || link?.full_code) && (
                                 <span className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">

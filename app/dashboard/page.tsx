@@ -85,6 +85,14 @@ export default function DashboardPage() {
   
   // CEO View Mode: 'focus' (My Day) vs 'pulse' (Team Pulse)
   const [viewMode, setViewMode] = useState<'focus' | 'pulse'>('focus');
+  const [pulsePriorityFilter, setPulsePriorityFilter] = useState<'all' | 'any_ceo' | 'P1' | 'P2' | 'P3'>('all');
+  const [pulseSearchQuery, setPulseSearchQuery] = useState<string>('');
+
+  const openInTeamPulse = useCallback((prio?: 'P1' | 'P2' | 'P3' | null, codeQuery?: string) => {
+    setPulsePriorityFilter(prio || 'any_ceo');
+    setPulseSearchQuery(codeQuery || '');
+    setViewMode('pulse');
+  }, []);
 
   // Modals & Panels
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
@@ -455,6 +463,72 @@ export default function DashboardPage() {
     });
   }, [allFlattenedTasks, qLower]);
 
+  // Fast lookup map of all tasks & objective nodes for schedule/completion enrichment
+  const taskByIdMap = useMemo(() => {
+    const m = new Map<number, WCTask>();
+    for (const t of allFlattenedTasks) m.set(Number(t.id), t);
+    return m;
+  }, [allFlattenedTasks]);
+
+  const resolveScheduleInfo = useCallback(
+    (kind: 'objective' | 'task', id: number, objectiveNode?: any, directTask?: WCTask) => {
+      const schedules: Array<{ user: string; date: string; start?: string | null; end?: string | null }> = [];
+      const seen = new Set<string>();
+      const pushSched = (user: string, date?: string | null, start?: string | null, end?: string | null) => {
+        if (!date && !start) return;
+        const d = (date || now).slice(0, 10);
+        const key = `${user}|${d}|${start || ''}|${end || ''}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        schedules.push({ user: user || 'Unassigned', date: d, start, end });
+      };
+
+      if (kind === 'task') {
+        const t = directTask || taskByIdMap.get(Number(id));
+        const done = Boolean(t && isTaskDone(t.status));
+        if (!done && t && (t.scheduled_date || t.scheduled_start_time)) {
+          pushSched(t.assigned_to_name || 'Unassigned', t.scheduled_date, t.scheduled_start_time, t.scheduled_end_time);
+        }
+        return {
+          isCompleted: done,
+          completedDate: t?.actual_completion_date || null,
+          schedules,
+        };
+      }
+
+      const objDone = Boolean(
+        objectiveNode && (objectiveNode.status === 'done' || Number(objectiveNode.progress || 0) >= 100)
+      );
+      if (!objDone && objectiveNode) {
+        const collectObjTasks = (node: any) => {
+          for (const ot of node.tasks || []) {
+            if (!ot || !ot.id) continue;
+            const wc = taskByIdMap.get(Number(ot.id));
+            const done = Boolean(ot.done || (wc && isTaskDone(wc.status)));
+            if (!done && wc && (wc.scheduled_date || wc.scheduled_start_time)) {
+              pushSched(
+                wc.assigned_to_name || ot.assignee?.name || 'Unassigned',
+                wc.scheduled_date,
+                wc.scheduled_start_time,
+                wc.scheduled_end_time
+              );
+            }
+          }
+          for (const child of node.children || []) collectObjTasks(child);
+        };
+        collectObjTasks(objectiveNode);
+      }
+
+      schedules.sort((a, b) => a.date.localeCompare(b.date) || (a.start || '').localeCompare(b.start || ''));
+      return {
+        isCompleted: objDone,
+        completedDate: null as string | null,
+        schedules,
+      };
+    },
+    [taskByIdMap, now]
+  );
+
   // Priorities (ONLY CEO-assigned P1, P2, P3 on objectives, sub-objectives, or tasks; never auto-generated)
   const prioritiesList = useMemo(() => {
     const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
@@ -477,6 +551,7 @@ export default function DashboardPage() {
       rank: number;
       kind: 'objective' | 'task';
       id: number;
+      code?: string;
       title: string;
       departmentName: string;
       ownerName: string;
@@ -487,22 +562,26 @@ export default function DashboardPage() {
       task?: WCTask;
       objectiveNode?: any;
       rawItem?: PriorityItem;
+      isCompleted: boolean;
+      schedules: Array<{ user: string; date: string; start?: string | null; end?: string | null }>;
     }> = [];
     const seenKeys = new Set<string>();
 
     for (const pi of ceoPriorities || []) {
       if (!PRIO_RANK[pi.priority]) continue;
-      if (pi.status === 'done' || pi.status === 'completed') continue;
+      if (!showAllTeam && (pi.status === 'done' || pi.status === 'completed')) continue;
       const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
       const itemId = isTask ? Number(pi.task_id) : Number(pi.objective_id);
       const key = isTask ? `task-${itemId}` : `obj-${itemId}`;
       if (seenKeys.has(key)) continue;
 
       const ov = !isTask ? objNodeById.get(itemId) : undefined;
-      const wcTask = isTask ? allFlattenedTasks.find(t => Number(t.id) === itemId) : undefined;
+      const wcTask = isTask ? taskByIdMap.get(itemId) : undefined;
+      const schedInfo = resolveScheduleInfo(isTask ? 'task' : 'objective', itemId, ov?.node, wcTask);
 
-      // Show user's own priorities + unassigned priorities by default (CEO can toggle "All Team" to see everyone's)
+      // Show user's own priorities + unassigned priorities by default (CEO can toggle "All Priorities" to see everyone's)
       if (isDirector && !showAllTeam) {
+        if (schedInfo.isCompleted) continue;
         const isUnassigned = !pi.owner || pi.owner.id == null;
         const ownedByMe = pi.owner?.id != null && String(pi.owner.id) === me;
         const hasMyTask = isTask
@@ -521,12 +600,14 @@ export default function DashboardPage() {
       }
 
       seenKeys.add(key);
+      const code = pi.full_code || ov?.node?.full_code || (isTask ? taskLinksMap[String(itemId)]?.full_code : undefined);
       items.push({
         key,
         pLabel: pi.priority,
         rank: PRIO_RANK[pi.priority],
         kind: isTask ? 'task' : 'objective',
         id: itemId,
+        code,
         title: isTask ? stripTaskCodePrefix(pi.title, pi.full_code) : (pi.full_code && !pi.title.startsWith(pi.full_code) ? `${pi.full_code} ${pi.title}` : pi.title),
         departmentName: pi.department?.name || ov?.deptName || 'General',
         ownerName: pi.owner?.name || 'Unassigned',
@@ -537,10 +618,71 @@ export default function DashboardPage() {
         task: wcTask,
         objectiveNode: ov?.node,
         rawItem: pi,
+        isCompleted: schedInfo.isCompleted || pi.status === 'done' || pi.status === 'completed',
+        schedules: schedInfo.schedules,
       });
     }
 
+    // In CEO "All Priorities" view, keep completed P1/P2/P3 objectives & tasks visible as "Already Completed" instead of vanishing
+    if (showAllTeam) {
+      objNodeById.forEach(({ node, deptName }, objId) => {
+        const rawP = String(node.priority || '').trim().toUpperCase();
+        if (!PRIO_RANK[rawP]) return;
+        const key = `obj-${objId}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        const schedInfo = resolveScheduleInfo('objective', objId, node);
+        items.push({
+          key,
+          pLabel: rawP as 'P1' | 'P2' | 'P3',
+          rank: PRIO_RANK[rawP],
+          kind: 'objective',
+          id: objId,
+          code: node.full_code || node.code || undefined,
+          title: node.full_code && !String(node.title || '').startsWith(node.full_code) ? `${node.full_code} ${node.title}` : node.title,
+          departmentName: deptName || 'General',
+          ownerName: node.owner?.name || 'Unassigned',
+          date: node.deadline ? String(node.deadline).slice(0, 10) : null,
+          status: node.status || 'done',
+          updatesCount: Number(node.update_count ?? (node.updates?.length || 0)),
+          objectiveNode: node,
+          isCompleted: schedInfo.isCompleted || node.status === 'done' || Number(node.progress || 0) >= 100,
+          schedules: schedInfo.schedules,
+        });
+      });
+
+      for (const wcTask of allFlattenedTasks) {
+        const rawP = String((wcTask as any).ceo_priority || '').trim().toUpperCase();
+        if (!PRIO_RANK[rawP]) continue;
+        const tid = Number(wcTask.id);
+        const key = `task-${tid}`;
+        if (seenKeys.has(key)) continue;
+        seenKeys.add(key);
+        const schedInfo = resolveScheduleInfo('task', tid, undefined, wcTask);
+        const link = taskLinksMap[String(tid)];
+        items.push({
+          key,
+          pLabel: rawP as 'P1' | 'P2' | 'P3',
+          rank: PRIO_RANK[rawP],
+          kind: 'task',
+          id: tid,
+          code: link?.full_code,
+          title: stripTaskCodePrefix(wcTask.title, link?.full_code),
+          departmentName: link?.department?.name || wcTask.project_name || 'Task Center',
+          ownerName: wcTask.assigned_to_name || 'Unassigned',
+          date: wcTask.deadline ? String(wcTask.deadline).slice(0, 10) : (wcTask.scheduled_date ? String(wcTask.scheduled_date).slice(0, 10) : null),
+          status: wcTask.status || 'completed',
+          updatesCount: wcTask.comments_count ?? 0,
+          objectiveTitle: link?.title ? `Under ${link.full_code ? `${link.full_code} ` : ''}${link.title}` : undefined,
+          task: wcTask,
+          isCompleted: schedInfo.isCompleted,
+          schedules: schedInfo.schedules,
+        });
+      }
+    }
+
     items.sort((a, b) => {
+      if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1;
       if (a.rank !== b.rank) return a.rank - b.rank;
       const da = a.date || '9999-12-31';
       const db = b.date || '9999-12-31';
@@ -551,9 +693,9 @@ export default function DashboardPage() {
     return !qLower
       ? items
       : items.filter(it =>
-          `${it.pLabel} ${it.title} ${it.departmentName} ${it.ownerName} ${it.objectiveTitle || ''} ${it.date || ''}`.toLowerCase().includes(qLower)
+          `${it.pLabel} ${it.code || ''} ${it.title} ${it.departmentName} ${it.ownerName} ${it.objectiveTitle || ''} ${it.date || ''} ${it.schedules.map(s => s.user).join(' ')}`.toLowerCase().includes(qLower)
         );
-  }, [ceoPriorities, overview, allFlattenedTasks, isDirector, priorityScope, me, qLower]);
+  }, [ceoPriorities, overview, allFlattenedTasks, taskByIdMap, taskLinksMap, resolveScheduleInfo, isDirector, priorityScope, me, qLower]);
 
   // All company objectives & sub-objectives across every department (for CEO/Director inspection & priority editing)
   const allCompanyObjectives = useMemo(() => {
@@ -832,7 +974,11 @@ export default function DashboardPage() {
 
               <button
                 type="button"
-                onClick={() => setViewMode('pulse')}
+                onClick={() => {
+                  setPulsePriorityFilter('all');
+                  setPulseSearchQuery('');
+                  setViewMode('pulse');
+                }}
                 className={cn(
                   'flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer',
                   viewMode === 'pulse' 
@@ -872,6 +1018,8 @@ export default function DashboardPage() {
           projects={projects}
           priorityTaskRanks={allPriorityTaskRanks}
           taskLinksMap={taskLinksMap}
+          initialPriorityFilter={pulsePriorityFilter}
+          initialSearchQuery={pulseSearchQuery}
           onOpenTaskPanel={t => setPanel({ kind: 'task', task: t })}
           onAssignToTeammate={handleAssignToTeammate}
           onRefresh={refreshAll}
@@ -943,10 +1091,14 @@ export default function DashboardPage() {
                   <div className="text-xs text-text-secondary py-2">No objectives found for this quarter.</div>
                 ) : (
                   <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
-                    {allCompanyObjectives.map(obj => (
+                    {allCompanyObjectives.map(obj => {
+                      const schedInfo = resolveScheduleInfo('objective', obj.id, obj.node);
+                      const isDoneObj = schedInfo.isCompleted || obj.status === 'done' || obj.progress >= 100;
+                      const firstSched = schedInfo.schedules[0];
+                      return (
                       <div
                         key={`all-obj-${obj.id}`}
-                        className="rounded-xl border border-border-subtle bg-background-primary px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover transition-colors"
+                        className="rounded-xl border border-border-subtle bg-background-primary px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-hover transition-colors"
                       >
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           {isCeo && (
@@ -976,10 +1128,34 @@ export default function DashboardPage() {
                             </div>
                           </button>
                         </div>
-                        <div className="flex items-center gap-2.5 shrink-0 text-[11px]">
-                          <span className={cn('font-semibold', obj.deadline && obj.deadline <= now && obj.status !== 'done' ? 'text-accent-red' : 'text-text-secondary')}>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0 text-[11px]">
+                          {isDoneObj ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold inline-flex items-center gap-1">
+                              <CheckCircle2 size={11} /> Already Completed
+                            </span>
+                          ) : firstSched ? (
+                            <span
+                              className="px-2 py-0.5 rounded-md bg-accent-blue/10 text-accent-blue font-semibold"
+                              title={schedInfo.schedules.map(s => `${s.user}: ${formatISTDate(s.date)}${s.start ? ` ${s.start}${s.end ? `–${s.end}` : ''}` : ''}`).join('\n')}
+                            >
+                              Scheduled: {firstSched.user} · {formatISTDate(firstSched.date)}
+                              {firstSched.start ? ` ${firstSched.start}${firstSched.end ? `–${firstSched.end}` : ''}` : ''}
+                              {schedInfo.schedules.length > 1 ? ` +${schedInfo.schedules.length - 1}` : ''}
+                            </span>
+                          ) : null}
+                          <span className={cn('font-semibold', obj.deadline && obj.deadline <= now && !isDoneObj ? 'text-accent-red' : 'text-text-secondary')}>
                             {obj.deadline ? formatISTDate(obj.deadline) : 'No deadline'}
                           </span>
+                          {(obj.priority || obj.code) && (
+                            <button
+                              type="button"
+                              onClick={() => openInTeamPulse(obj.priority, obj.code)}
+                              className="text-text-secondary hover:text-accent-blue font-semibold cursor-pointer"
+                              title="View assigned employees in Team Pulse"
+                            >
+                              Team View
+                            </button>
+                          )}
                           <Link
                             href={`/departments?id=${obj.departmentId}&objective=${obj.id}`}
                             className="text-accent-blue hover:underline font-semibold"
@@ -989,7 +1165,8 @@ export default function DashboardPage() {
                           </Link>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )
               ) : prioritiesList.length === 0 ? (
@@ -1040,8 +1217,39 @@ export default function DashboardPage() {
                               </div>
                             </button>
                           </div>
-                          <div className="shrink-0 flex items-center gap-2">
-                            {item.rawItem && (
+                          <div className="shrink-0 flex flex-wrap items-center justify-end gap-2">
+                            {item.isCompleted ? (
+                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1">
+                                <CheckCircle2 size={11} /> Already Completed
+                              </span>
+                            ) : item.schedules.length > 0 ? (
+                              <span
+                                className="px-2 py-0.5 rounded-md bg-accent-blue/10 text-accent-blue text-[11px] font-semibold"
+                                title={item.schedules.map(s => `${s.user}: ${formatISTDate(s.date)}${s.start ? ` ${s.start}${s.end ? `–${s.end}` : ''}` : ''}`).join('\n')}
+                              >
+                                Scheduled: {item.schedules[0].user} · {formatISTDate(item.schedules[0].date)}
+                                {item.schedules[0].start ? ` ${item.schedules[0].start}${item.schedules[0].end ? `–${item.schedules[0].end}` : ''}` : ''}
+                                {item.schedules.length > 1 ? ` +${item.schedules.length - 1}` : ''}
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-md bg-background-secondary border border-border-subtle text-text-secondary text-[10.5px] font-semibold">
+                                Not scheduled
+                              </span>
+                            )}
+                            {isDirector && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  openInTeamPulse(item.pLabel, item.code || '');
+                                }}
+                                className="px-2 py-1 rounded-lg bg-background-secondary hover:bg-surface-hover border border-border-subtle text-text-secondary hover:text-accent-blue text-[11px] font-semibold transition-colors cursor-pointer"
+                                title="Inspect employees for this priority in Team Pulse"
+                              >
+                                Team View
+                              </button>
+                            )}
+                            {!item.isCompleted && item.rawItem && (
                               <button
                                 type="button"
                                 onClick={e => {
@@ -1061,7 +1269,7 @@ export default function DashboardPage() {
                               onClick={() => handleOpenPriority(item)}
                               className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
                             >
-                              <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now ? 'text-accent-red' : 'text-text-secondary')}>
+                              <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now && !item.isCompleted ? 'text-accent-red' : 'text-text-secondary')}>
                                 {item.date ? formatISTDate(item.date) : 'No deadline'}
                               </span>
                             </button>

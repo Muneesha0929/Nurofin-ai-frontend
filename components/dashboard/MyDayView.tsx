@@ -173,14 +173,9 @@ export function MyDayView({
 
   const isDone = (status?: string) => ['completed', 'done', 'resolved', 'closed'].includes(String(status || '').toLowerCase());
 
-  // Filter today's tasks:
-  // Deadline or scheduled date is today, and assigned to current user (or isDirector, or issue task)
+  // Filter today's tasks strictly to tasks assigned to the signed-in user
   const todaysTasks = tasks.filter(t => {
-    const isIssueTask = (t as any).source?.startsWith('issue') || (t as any).is_issue || t.title?.startsWith('[Issue]');
-    const isMine = isDirector || 
-      String(t.assigned_to_id) === String(currentUserId) || 
-      String(t.assigned_by_id) === String(currentUserId) ||
-      isIssueTask;
+    const isMine = Boolean(currentUserId && String(t.assigned_to_id) === String(currentUserId));
     const dateToCheck = (t.scheduled_date || t.deadline || '')?.slice(0, 10);
     const isToday = !dateToCheck || dateToCheck === now;
     return isMine && isToday;
