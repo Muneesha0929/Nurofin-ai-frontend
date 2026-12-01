@@ -73,6 +73,9 @@ export interface WCTask {
   meeting_id: number | null;
   actual_completion_date?: string | null;
   extended_time?: number | null;
+  pushed_to_next_day?: boolean;
+  pushed_from_date?: string | null;
+  pushed_to_date?: string | null;
   scheduled_date?: string | null;
   scheduled_start_time?: string | null;
   scheduled_end_time?: string | null;

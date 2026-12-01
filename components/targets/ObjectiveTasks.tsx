@@ -17,19 +17,13 @@ import { DeadlineBadge } from '@/components/timeline/DeadlineBadge';
 import { PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
 import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
 import type { Priority } from '@/services/timeline';
-import { StatusSelect, TASK_STATUS_OPTIONS } from '@/components/targets/ui';
+import { StatusSelect, TASK_STATUS_OPTIONS, stripTaskCodePrefix } from '@/components/targets/ui';
 import { fetchNextCode } from '@/components/targets/TaskObjectiveLink';
 
 const taskStatusValue = (s: string) => (s === 'done' ? 'completed' : s || 'todo');
 
 function stripLeadingCode(title: string, code?: string) {
-  if (!title) return '';
-  if (code) {
-    const escaped = code.replace(/\./g, '\\.');
-    const re = new RegExp(`^${escaped}\\s+`);
-    if (re.test(title)) return title.replace(re, '');
-  }
-  return title;
+  return stripTaskCodePrefix(title, code);
 }
 
 function collectTaskIds(t: LinkedTask): Set<number> {

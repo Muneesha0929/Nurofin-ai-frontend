@@ -340,8 +340,11 @@ export const departmentTargetsService = {
 
   createObjective: (data: { department_id: number; fiscal_year: number; quarter_number: number; parent_id?: number | null; title: string; description?: string; owner_id?: number | null; project_id?: number | null; deadline?: string | null }) =>
     call<{ id: number }>('/objectives', json('POST', data)),
-  updateObjective: (id: number, data: Partial<{ title: string; description: string; owner_id: number | null; project_id: number | null; deadline: string | null; status: ObjectiveStatus; progress: number; priority: Priority | null }>) =>
-    call<{ id: number }>(`/objectives/${id}`, json('PUT', data)),
+  updateObjective: async (id: number, data: Partial<{ title: string; description: string; owner_id: number | null; project_id: number | null; deadline: string | null; status: ObjectiveStatus; progress: number; priority: Priority | null }>) => {
+    const res = await call<{ id: number }>(`/objectives/${id}`, json('PUT', data));
+    if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('cos:changed'));
+    return res;
+  },
   deleteObjective: (id: number) => call<null>(`/objectives/${id}`, json('DELETE')),
   getObjective: (id: number) => call<ObjectiveDetail>(`/objectives/${id}`),
   postUpdate: (id: number, text: string) => call<{ id: number }>(`/objectives/${id}/updates`, json('POST', { text })),

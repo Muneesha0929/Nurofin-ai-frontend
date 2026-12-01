@@ -24,6 +24,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@
 import { Input } from '@/components/ui/input';
 import { MentionTextarea, MentionContent } from '@/components/ui/MentionTextarea';
 import { PriorityBadge, PriorityPicker, canSetPriority } from '@/components/timeline/PriorityChip';
+import { stripTaskCodePrefix } from '@/components/targets/ui';
 import type { Priority } from '@/services/timeline';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import { 
@@ -275,12 +276,15 @@ export default function TaskCenterPage() {
       const normPriorityOut = (['low', 'medium', 'high', 'critical'].includes(String(data.priority || '').toLowerCase())
         ? String(data.priority).toLowerCase()
         : 'medium') as TaskPriority;
+      const normCeoIn = ceoPriority ? (ceoPriority as Priority) : null;
+      const existingCeo = editMode && selectedTask ? (selectedTask.ceo_priority ?? null) : null;
+      const sendCeo = canSetPriority(userProfile) && (!editMode || normCeoIn !== existingCeo);
       const payload = {
         ...restData,
         title: finalTitle,
         status: normStatusOut as TaskStatus,
         priority: isIssueMode ? 'high' : normPriorityOut,
-        ...(canSetPriority(userProfile) ? { ceo_priority: ceoPriority ? (ceoPriority as Priority) : null } : {}),
+        ...(sendCeo ? { ceo_priority: normCeoIn } : {}),
         projectName,
         assignedTo,
         assigneeId: finalAssigneeId ? String(finalAssigneeId) : undefined,
@@ -435,7 +439,7 @@ export default function TaskCenterPage() {
                         className="bg-background-primary p-3 rounded-md border border-border-subtle hover:border-text-muted transition-colors cursor-pointer text-left space-y-3 relative group"
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <h4 className="text-xs font-bold text-text-primary line-clamp-2 leading-relaxed">{task.title}</h4>
+                          <h4 className="text-xs font-bold text-text-primary line-clamp-2 leading-relaxed">{stripTaskCodePrefix(task.title)}</h4>
                         </div>
                         
                         {(() => {
@@ -533,7 +537,7 @@ export default function TaskCenterPage() {
                     onClick={() => handleOpenDetails(task)} 
                     className="cursor-pointer"
                   >
-                    <TableCell className="font-semibold text-xs">{task.title}</TableCell>
+                    <TableCell className="font-semibold text-xs">{stripTaskCodePrefix(task.title)}</TableCell>
                     <TableCell>
                       {(() => {
                         const assignee = task.assignedTo || (() => {

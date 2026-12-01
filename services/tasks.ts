@@ -41,6 +41,8 @@ export const tasksService = {
       scheduledEndTime: t.scheduled_end_time || undefined,
       extended_time: t.extended_time,
       pushed_to_next_day: t.pushed_to_next_day,
+      pushed_from_date: t.pushed_from_date ?? null,
+      pushed_to_date: t.pushed_to_date ?? null,
       actual_completion_date: t.actual_completion_date || undefined,
       parentId: t.parent_id?.toString() || undefined,
       meetingId: t.meeting_id ? String(t.meeting_id) : undefined,
@@ -95,7 +97,9 @@ export const tasksService = {
       scheduledStartTime: t.scheduled_start_time || undefined,
       scheduledEndTime: t.scheduled_end_time || undefined,
       extended_time: t.extended_time,
-      pushed_to_next_day: t.pushed_to_next_day
+      pushed_to_next_day: t.pushed_to_next_day,
+      pushed_from_date: t.pushed_from_date ?? null,
+      pushed_to_date: t.pushed_to_date ?? null,
     };
   },
   
@@ -149,7 +153,9 @@ export const tasksService = {
       scheduledStartTime: t.scheduled_start_time || undefined,
       scheduledEndTime: t.scheduled_end_time || undefined,
       extended_time: t.extended_time,
-      pushed_to_next_day: t.pushed_to_next_day
+      pushed_to_next_day: t.pushed_to_next_day,
+      pushed_from_date: t.pushed_from_date ?? null,
+      pushed_to_date: t.pushed_to_date ?? null,
     };
   },
   

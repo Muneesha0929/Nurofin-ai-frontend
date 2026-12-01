@@ -55,6 +55,8 @@ export interface PriorityItem {
   full_code: string;
   title: string;
   priority: Priority;
+  parent_code?: string | null;
+  parent_title?: string | null;
   department: { id: number; name: string; short_code: string };
   deadline: string | null;
   progress: number;

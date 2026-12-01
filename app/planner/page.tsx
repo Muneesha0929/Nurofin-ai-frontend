@@ -40,6 +40,11 @@ import { plannerService, PlannerUser, ScheduleEvent } from '@/services/planner';
 import { tasksService } from '@/services/tasks';
 import { projectsService } from '@/services/projects';
 import { issuesService } from '@/services/issues';
+import { departmentTargetsService, TaskLinkInfo } from '@/services/departmentTargets';
+import { prioritiesService } from '@/services/timeline';
+import { CodeChip } from '@/components/timeline/CodeChip';
+import { PriorityBadge } from '@/components/timeline/PriorityChip';
+import { formatPushedRange, stripTaskCodePrefix } from '@/components/targets/ui';
 import { useStore } from '@/store';
 import { Task } from '@/types';
 import { CompleteTaskModal } from '@/components/CompleteTaskModal';
@@ -58,6 +63,10 @@ export default function PlannerPage() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [allTasks, setAllTasks] = useState<Task[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
+  const [taskLinksMap, setTaskLinksMap] = useState<Record<string, TaskLinkInfo>>({});
+  const [priorityByTaskId, setPriorityByTaskId] = useState<Record<number, string>>({});
+  const [calendarStatusFilter, setCalendarStatusFilter] = useState<'all' | 'open' | 'completed'>('all');
+  const [monthDayModalDate, setMonthDayModalDate] = useState<string | null>(null);
   
   const searchParams = useSearchParams();
   const [viewTeamSchedule, setViewTeamSchedule] = useState(searchParams.get('view') === 'team' || isAdmin);
@@ -318,6 +327,40 @@ export default function PlannerPage() {
       );
       
       setTasks(userTasks);
+
+      // Load objective links (codes & objective titles) and CEO priority mappings in parallel
+      const ids = data.map(t => Number(t.id)).filter(id => Number.isFinite(id) && id > 0).slice(0, 500);
+      if (ids.length > 0) {
+        departmentTargetsService.taskLinks(ids).then(setTaskLinksMap).catch(() => {});
+      }
+      prioritiesService.mine().then(res => {
+        const pMap: Record<number, string> = {};
+        for (const it of res?.items || []) {
+          if (it.task_id && it.task_id > 0) pMap[Number(it.task_id)] = it.priority;
+        }
+        setPriorityByTaskId(pMap);
+      }).catch(() => {});
+      departmentTargetsService.overview().then(ov => {
+        const objPMap: Record<number, string> = {};
+        const walk = (node: any, inherited?: string | null) => {
+          if (!node) return;
+          const eff = node.priority || inherited || null;
+          if (eff) {
+            const walkTs = (ts: any[]) => {
+              for (const tk of ts || []) {
+                if (tk?.id && !objPMap[Number(tk.id)]) objPMap[Number(tk.id)] = eff;
+                if (Array.isArray(tk?.subtasks)) walkTs(tk.subtasks);
+              }
+            };
+            walkTs(node.tasks || []);
+          }
+          for (const c of node.children || []) walk(c, eff);
+        };
+        for (const d of ov?.departments || []) {
+          for (const o of d.objectives_tree || []) walk(o, null);
+        }
+        setPriorityByTaskId(prev => ({ ...objPMap, ...prev }));
+      }).catch(() => {});
     } catch (error) {
       console.error('Failed to load tasks:', error);
     } finally {
@@ -1044,8 +1087,9 @@ export default function PlannerPage() {
     return { value: val, label };
   });
 
-  const getEventsForDate = (dateStr: string) => {
-      const effectiveViewTeam = viewTeamSchedule && activeTab === 'day';
+  const getEventsForDate = (dateStr: string, statusOverride?: 'all' | 'open' | 'completed') => {
+    const effectiveViewTeam = viewTeamSchedule;
+    const statusMode = statusOverride ?? calendarStatusFilter;
     let local = localEvents.filter(e => e.date === dateStr);
     let currentTasks = tasks;
     let currentGoogleSource = scheduleEvents;
@@ -1072,60 +1116,79 @@ export default function PlannerPage() {
         uniqueGoogle.push(e);
       }
     });
-    
-    const parentIds = new Set(allTasks.map((t: any) => t.parentId).filter(Boolean));
-    
+
+    const projectNameById = new Map<string, string>();
+    projects.forEach((p: any) => { if (p?.id) projectNameById.set(String(p.id), p.name); });
+    const teammateNameById = new Map<string, string>();
+    teammates.forEach(tm => teammateNameById.set(String(tm.id), tm.full_name));
+
     const scheduledTasks = currentTasks
       .filter(t => {
         const isTargetUser = effectiveViewTeam || String(t.assignedTo?.id || t.assigneeId) === String(selectedUserId);
-        
-        let isDateMatch = false;
-        if (t.status === 'completed' || t.status === 'done') {
-           if (t.actual_completion_date) {
-               isDateMatch = t.actual_completion_date.startsWith(dateStr);
-           } else {
-               isDateMatch = t.scheduledDate === dateStr || !!(!t.scheduledDate && t.dueDate && t.dueDate.startsWith(dateStr));
-           }
-        } else {
-           isDateMatch = t.scheduledDate === dateStr || !!(!t.scheduledDate && t.dueDate && t.dueDate.startsWith(dateStr));
+        if (!isTargetUser) return false;
+        const done = t.status === 'completed' || t.status === 'done';
+        if (statusMode === 'open' && done) return false;
+        if (statusMode === 'completed' && !done) return false;
+
+        if (done) {
+          if (t.actual_completion_date) {
+            return t.actual_completion_date.startsWith(dateStr);
+          }
+          return t.scheduledDate === dateStr || !!(!t.scheduledDate && t.dueDate && t.dueDate.startsWith(dateStr));
         }
-        
-        return isTargetUser && isDateMatch;
+        const sched = (t.scheduledDate || '').slice(0, 10);
+        const due = (t.dueDate || '').slice(0, 10);
+        return sched === dateStr || due === dateStr;
       })
       .map(t => {
         let taskDate = t.scheduledDate || (t.dueDate ? t.dueDate.split('T')[0] : dateStr);
         if ((t.status === 'completed' || t.status === 'done') && t.actual_completion_date) {
-            taskDate = t.actual_completion_date.split('T')[0];
+          taskDate = t.actual_completion_date.split('T')[0];
         }
+        const link = taskLinksMap[String(t.id)];
+        const objectiveCode = link?.full_code || link?.objective_full_code || null;
+        const projectName = t.projectName || (t.projectId ? projectNameById.get(String(t.projectId)) : null) || link?.project_name || null;
+        const assigneeId = t.assignedTo?.id || t.assigneeId;
+        const assigneeName = (t.assignedTo?.name && t.assignedTo.name !== 'Unassigned' ? t.assignedTo.name : null) || (assigneeId ? teammateNameById.get(String(assigneeId)) : null) || null;
+        const ceoPriority = (t as any).ceo_priority || priorityByTaskId[Number(t.id)] || null;
         return {
           id: t.id,
           title: t.title,
+          cleanTitle: stripTaskCodePrefix(t.title, objectiveCode),
           description: t.description,
           date: taskDate,
           start_time: t.scheduledStartTime,
           end_time: t.scheduledEndTime,
-          assigned_to: t.assignedTo?.id || t.assigneeId,
+          assigned_to: assigneeId,
+          assignee_name: assigneeName,
+          objectiveCode,
+          objectiveTitle: link?.title || null,
+          departmentCode: link?.department ? (link.department.short_code || link.department.name) : null,
+          projectName,
+          ceoPriority,
           source: 'nurofin_task',
           type: 'task',
           priority: t.priority,
           status: t.status,
           extended_time: t.extended_time,
           pushed_to_next_day: t.pushed_to_next_day,
-          meetingId: t.meetingId
+          pushed_from_date: (t as any).pushed_from_date ?? null,
+          pushed_to_date: (t as any).pushed_to_date ?? null,
+          meetingId: t.meetingId,
         };
       });
 
     const localMapped = local.map(e => ({ ...e, source: 'nurofin' }));
     const finalLocal: any[] = [];
     localMapped.forEach(e => {
-       if (e.type === 'google_event' || e.type === 'GOOGLE_EVENT') {
-          const exists = uniqueGoogle.some(g => g.title?.toLowerCase().trim() === e.title?.toLowerCase().trim());
-          if (!exists) {
-             finalLocal.push(e);
-          }
-       } else {
+      if (e.type === 'google_event' || e.type === 'GOOGLE_EVENT') {
+        const exists = uniqueGoogle.some(g => g.title?.toLowerCase().trim() === e.title?.toLowerCase().trim());
+        if (!exists) {
           finalLocal.push(e);
-       }
+        }
+      } else {
+        finalLocal.push(e);
+      }
     });
 
     const meetingIdsInLocal = new Set(finalLocal.map(m => String(m.id)));
@@ -1136,6 +1199,27 @@ export default function PlannerPage() {
       const timeB = b.start_time || (b.start ? b.start.split('T')[1] : '00:00');
       return String(timeA).localeCompare(String(timeB));
     });
+  };
+
+  const getPeriodStats = (dates: string[]) => {
+    const taskSeen = new Map<string, boolean>();
+    let meetingsCount = 0;
+    for (const d of dates) {
+      const evts = getEventsForDate(d, 'all');
+      for (const e of evts) {
+        if (e.source === 'nurofin_task') {
+          const done = e.status === 'completed' || e.status === 'done';
+          const prev = taskSeen.get(String(e.id));
+          taskSeen.set(String(e.id), Boolean(prev || done));
+        } else {
+          meetingsCount += 1;
+        }
+      }
+    }
+    let finished = 0;
+    let left = 0;
+    taskSeen.forEach(done => { if (done) finished += 1; else left += 1; });
+    return { total: taskSeen.size, finished, left, meetings: meetingsCount };
   };
 
   // Returns the hour (0-23) for an event, or null if it can't be determined
@@ -1958,7 +2042,6 @@ export default function PlannerPage() {
                               } as any);
                             } else {
                               await tasksService.updateTask(t.id, {
-                                ...t,
                                 scheduledDate: dateStr,
                                 scheduledStartTime: startStr,
                                 scheduledEndTime: endStr
@@ -2073,6 +2156,77 @@ export default function PlannerPage() {
                 )}
               </div>
             </div>
+
+            {/* Period Summary Bar (Finished vs Still Left + Team Toggle across Daily/Weekly/Monthly) */}
+            {activeTab !== 'tasks' && (() => {
+              const periodDates: string[] =
+                activeTab === 'day'
+                  ? [formatDateStr(selectedDate)]
+                  : activeTab === 'week'
+                    ? weekDayNums.map(dayNum => {
+                        const dd = new Date(selectedDate);
+                        const diff = getDiffFromMonday(dd.getDay(), dayNum);
+                        dd.setDate(dd.getDate() + diff);
+                        return formatDateStr(dd);
+                      })
+                    : getDaysInMonth(currentMonth)
+                        .filter(d => d.getMonth() === currentMonth.getMonth())
+                        .map(formatDateStr);
+              const stats = getPeriodStats(periodDates);
+              const periodLabel = activeTab === 'day' ? 'Selected Day' : activeTab === 'week' ? 'This Week' : 'This Month';
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-surface-card border border-border-subtle rounded-xl shadow-xs">
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-bold text-text-secondary uppercase tracking-wider text-[10.5px]">{periodLabel}:</span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-background-primary border border-border-subtle font-bold text-text-primary">
+                      {stats.total} Tasks
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 font-bold text-emerald-600 dark:text-emerald-400">
+                      ✓ {stats.finished} Finished
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/25 font-bold text-amber-600 dark:text-amber-400">
+                      ⏳ {stats.left} Still Left
+                    </span>
+                    <span className="px-2.5 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/25 font-bold text-purple-600 dark:text-purple-400">
+                      {stats.meetings} Events/Meetings
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center bg-background-primary border border-border-subtle rounded-lg p-0.5 text-[11px]">
+                      {([
+                        ['all', 'All'],
+                        ['open', 'Still Left'],
+                        ['completed', 'Finished'],
+                      ] as const).map(([k, lbl]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setCalendarStatusFilter(k)}
+                          className={cn(
+                            'px-2 py-0.5 rounded-md font-semibold cursor-pointer transition-colors',
+                            calendarStatusFilter === k ? 'bg-accent-blue text-white' : 'text-text-secondary hover:text-text-primary'
+                          )}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setViewTeamSchedule(!viewTeamSchedule)}
+                      className={cn(
+                        'text-[10px] font-extrabold uppercase px-3 py-1.5 rounded-md border transition-all cursor-pointer',
+                        viewTeamSchedule
+                          ? 'bg-accent-blue text-white border-accent-blue hover:bg-accent-blue-hover'
+                          : 'bg-background-secondary text-text-secondary hover:bg-surface-hover border-border-subtle'
+                      )}
+                    >
+                      {viewTeamSchedule ? 'Viewing Team Schedule' : 'View Team Schedule'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Daily View */}
             <TabsContent value="day" className="mt-0">
@@ -2223,19 +2377,45 @@ export default function PlannerPage() {
                           }
                         }}
                       >
-                        <div className="space-y-1">
-                          <h4 className={`font-bold ${isCompact ? 'text-[10px]' : 'text-sm'} flex items-center gap-1.5 leading-tight`}>
+                        <div className="space-y-1 min-w-0 flex-1">
+                          <h4 className={`font-bold ${isCompact ? 'text-[10px]' : 'text-sm'} flex items-center gap-1.5 leading-tight flex-wrap`}>
                             {getEventIcon(evt.source, evt.type)}
-                            <span className="line-clamp-2">{evt.title}</span>
+                            {evt.ceoPriority && <PriorityBadge p={evt.ceoPriority} />}
+                            {evt.objectiveCode && <CodeChip code={evt.objectiveCode} size="xs" />}
+                            <span className="line-clamp-2">{evt.cleanTitle || evt.title}</span>
                           </h4>
+                          {isTask && (evt.projectName || evt.objectiveTitle || evt.status) && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[10px]">
+                              {evt.projectName && (
+                                <span className={cn('px-1.5 py-0.5 rounded font-semibold', isCompact ? 'bg-white/20 text-white' : 'bg-accent-blue/10 text-accent-blue')}>
+                                  {evt.projectName}
+                                </span>
+                              )}
+                              {!isCompact && evt.objectiveTitle && (
+                                <span className="text-text-secondary truncate max-w-[260px]" title={evt.objectiveTitle}>
+                                  {evt.departmentCode ? `${evt.departmentCode} · ` : ''}{evt.objectiveTitle}
+                                </span>
+                              )}
+                              {!isCompact && (
+                                <span className={cn(
+                                  'px-1.5 py-0.5 rounded font-bold uppercase text-[9px]',
+                                  (evt.status === 'completed' || evt.status === 'done')
+                                    ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                )}>
+                                  {(evt.status === 'completed' || evt.status === 'done') ? 'Finished' : 'Still Left'}
+                                </span>
+                              )}
+                            </div>
+                          )}
                           {evt.extended_time && (
                             <p className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded w-fit uppercase tracking-wider mt-1", isCompact ? "bg-white/20 text-white" : "bg-red-500/10 text-red-500")}>
                               + {evt.extended_time}h Extended
                             </p>
                           )}
                           {evt.pushed_to_next_day && (
-                            <p className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded w-fit uppercase tracking-wider mt-1", isCompact ? "bg-white/20 text-white" : "bg-orange-500/10 text-orange-500")}>
-                              Pushed to today
+                            <p className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded w-fit tracking-wider mt-1", isCompact ? "bg-white/20 text-white" : "bg-orange-500/10 text-orange-600 dark:text-orange-400")}>
+                              {formatPushedRange(evt.pushed_from_date, evt.pushed_to_date || evt.date)}
                             </p>
                           )}
                           {!isCompact && userName && <p className="text-[10px] opacity-80 font-bold uppercase tracking-wider">{userName}</p>}
@@ -2317,6 +2497,30 @@ export default function PlannerPage() {
                             })}
                           </div>
                           
+                          {/* Untimed / Flexible Tasks & Deadlines Row (so uncompleted tasks without fixed time slots are always visible to CEO) */}
+                          {todaysEvents.some(e => getEventHour(e) === null) && (
+                            <div
+                              className="grid border-b border-amber-500/30 bg-amber-500/5 py-3 px-1 rounded-lg mb-2"
+                              style={{ gridTemplateColumns: `4rem repeat(${teammates.length}, minmax(0, 1fr))` }}
+                            >
+                              <div className="font-mono text-amber-600 dark:text-amber-400 font-bold text-[10px] pt-1 text-right pr-2 uppercase">
+                                Anytime / Due
+                              </div>
+                              {teammates.map(tm => {
+                                const untimedTmEvents = todaysEvents.filter(e => {
+                                  if (getEventHour(e) !== null) return false;
+                                  const assignedId = e.source === 'nurofin_task' ? e.assigned_to : e.owner_id;
+                                  return String(assignedId) === String(tm.id);
+                                });
+                                return (
+                                  <div key={`untimed-${tm.id}`} className="px-0.5 space-y-1">
+                                    {untimedTmEvents.map((evt, idx) => renderEventCard(evt, idx, true))}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+
                           {/* Hour Rows */}
                           {dailyHours.map((hourNum) => {
                             const hourEvents = todaysEvents.filter(e => {
@@ -2467,6 +2671,9 @@ export default function PlannerPage() {
 
                   const dayEvents = getEventsForDate(dayStr);
                   const isToday = dayStr === todayStr;
+                  const dayTaskEvents = dayEvents.filter(ev => ev.source === 'nurofin_task');
+                  const dayDoneCount = dayTaskEvents.filter(ev => ev.status === 'completed' || ev.status === 'done').length;
+                  const dayLeftCount = dayTaskEvents.length - dayDoneCount;
 
                   return (
                     <motion.div variants={itemVariants} key={dayName} className={cn(
@@ -2481,6 +2688,13 @@ export default function PlannerPage() {
                         <p className={cn("text-2xl font-black mt-1", isToday ? "text-accent-blue" : "text-text-primary")}>
                           {dayDate.getDate()}
                         </p>
+                        {dayTaskEvents.length > 0 && (
+                          <div className="flex items-center justify-center gap-1.5 mt-1 text-[9.5px] font-bold">
+                            <span className="text-emerald-600 dark:text-emerald-400">✓ {dayDoneCount}</span>
+                            <span className="text-text-muted">·</span>
+                            <span className="text-amber-600 dark:text-amber-400">{dayLeftCount} left</span>
+                          </div>
+                        )}
                       </div>
                       <div className="p-2 flex-1 space-y-2 relative">
                         {dayEvents.map((e, idx) => (
@@ -2489,7 +2703,7 @@ export default function PlannerPage() {
                             animate={{ opacity: 1, y: 0 }}
                             transition={{ delay: idx * 0.05 }}
                             key={idx} 
-                            className={`bg-background-primary group p-2.5 rounded-lg border border-border-subtle/80 text-left relative hover:border-accent-blue/50 hover:shadow-md transition-all cursor-pointer ${e.source === 'nurofin_task' ? 'space-y-2.5' : 'space-y-1.5'}`}
+                            className={`bg-background-primary group p-2.5 rounded-lg border border-border-subtle/80 text-left relative hover:border-accent-blue/50 hover:shadow-md transition-all cursor-pointer ${e.source === 'nurofin_task' ? 'space-y-1.5' : 'space-y-1.5'}`}
                             onClick={() => {
                               if (e.source === 'nurofin_task') {
                                 const fullTask = allTasks.find(t => String(t.id) === String(e.id));
@@ -2510,7 +2724,38 @@ export default function PlannerPage() {
                           >
                             {e.source === 'nurofin_task' ? (
                               <>
-                                <h4 className="text-[10px] font-bold text-text-primary line-clamp-2 leading-tight pr-6">{e.title}</h4>
+                                <div className="flex items-center gap-1 flex-wrap pr-6">
+                                  {e.ceoPriority && <PriorityBadge p={e.ceoPriority} />}
+                                  {e.objectiveCode && <CodeChip code={e.objectiveCode} size="xs" />}
+                                  <span className={cn(
+                                    'text-[8.5px] font-bold px-1.5 py-0.5 rounded uppercase',
+                                    (e.status === 'completed' || e.status === 'done')
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  )}>
+                                    {(e.status === 'completed' || e.status === 'done') ? 'Done' : 'Left'}
+                                  </span>
+                                </div>
+                                <h4 className={cn("text-[10.5px] font-bold text-text-primary line-clamp-2 leading-tight", (e.status === 'completed' || e.status === 'done') && "line-through text-text-secondary")}>{e.cleanTitle || e.title}</h4>
+                                {(e.projectName || (viewTeamSchedule && e.assignee_name) || e.pushed_to_next_day) && (
+                                  <div className="flex flex-wrap items-center gap-1 text-[8.5px]">
+                                    {e.projectName && (
+                                      <span className="px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue font-semibold truncate max-w-[110px]">
+                                        {e.projectName}
+                                      </span>
+                                    )}
+                                    {viewTeamSchedule && e.assignee_name && (
+                                      <span className="px-1.5 py-0.5 rounded bg-background-secondary text-text-secondary font-bold truncate max-w-[90px]">
+                                        {e.assignee_name.split(' ')[0]}
+                                      </span>
+                                    )}
+                                    {e.pushed_to_next_day && (
+                                      <span className="px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold">
+                                        {formatPushedRange(e.pushed_from_date, e.pushed_to_date || e.date)}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                                 <div className="flex items-center justify-between mt-1.5 text-[9px]">
                                   <span className="text-text-muted flex items-center gap-0.5">
                                     <Clock className="w-2.5 h-2.5" /> {e.start_time || ''}
@@ -2625,43 +2870,68 @@ export default function PlannerPage() {
                       const isCurrentMonth = day.getMonth() === currentMonth.getMonth();
                       const isToday = dateStr === todayStr;
                       const dayEvents = getEventsForDate(dateStr);
+                      const dayTasksOnly = dayEvents.filter(ev => ev.source === 'nurofin_task');
+                      const mDoneCount = dayTasksOnly.filter(ev => ev.status === 'completed' || ev.status === 'done').length;
+                      const mLeftCount = dayTasksOnly.length - mDoneCount;
 
                       return (
                         <div
                           key={idx}
+                          onClick={() => { if (dayEvents.length > 0) setMonthDayModalDate(dateStr); }}
                           className={cn(
-                            "min-h-[100px] p-2 border rounded-xl flex flex-col gap-1 text-left transition-all overflow-hidden",
+                            "min-h-[110px] p-2 border rounded-xl flex flex-col gap-1 text-left transition-all overflow-hidden",
                             isToday ? "border-accent-blue/50 bg-accent-blue/5 ring-1 ring-accent-blue/20 shadow-sm" : "border-border-subtle/50",
                             isCurrentMonth ? "bg-background-primary hover:bg-surface-hover/50 hover:shadow-md cursor-pointer" : "bg-background-secondary/30 opacity-40"
                           )}
                         >
-                          <div className="flex justify-between items-start mb-1">
+                          <div className="flex justify-between items-center gap-1 mb-1">
                             <span className={cn(
-                              "text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full shadow-sm",
+                              "text-xs font-bold w-6 h-6 flex items-center justify-center rounded-full shadow-sm shrink-0",
                               isToday ? "bg-accent-blue text-white" : "text-text-secondary bg-background-secondary"
                             )}>
                               {day.getDate()}
                             </span>
+                            {dayTasksOnly.length > 0 && (
+                              <span className="text-[8.5px] font-bold flex items-center gap-1 truncate">
+                                <span className="text-emerald-600 dark:text-emerald-400">✓{mDoneCount}</span>
+                                <span className="text-amber-600 dark:text-amber-400">{mLeftCount} left</span>
+                              </span>
+                            )}
                           </div>
                           <div className="space-y-1">
-                            {dayEvents.slice(0, 3).map((e, i) => (
-                              <div key={i} className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded truncate leading-tight shadow-sm flex items-center gap-1",
-                                e.source === 'google_calendar'
-                                  ? 'bg-[#4285F4]/10 text-[#4285F4] border border-[#4285F4]/20'
-                                  : e.type === 'meeting' ? 'bg-accent-blue/10 text-accent-blue border border-accent-blue/20'
-                                  : e.type === 'event' ? 'bg-accent-green/10 text-accent-green border border-accent-green/20'
-                                  : 'bg-accent-orange/10 text-accent-orange border border-accent-orange/20'
-                              )}>
-                                {e.source === 'google_calendar' ? <Globe className="w-2.5 h-2.5 flex-shrink-0" /> : null}
-                                <span className="truncate">
-                                  {e.source === 'google_calendar'
-                                    ? (e.start ? new Date(e.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' : '') + e.title
-                                    : (e.start_time || '') + ' ' + e.title}
-                                </span>
-                              </div>
-                            ))}
+                            {dayEvents.slice(0, 3).map((e, i) => {
+                              const isTaskDone = e.status === 'completed' || e.status === 'done';
+                              const pillLabel = e.source === 'google_calendar'
+                                ? `${e.start ? new Date(e.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' : ''}${e.title}`
+                                : e.source === 'nurofin_task'
+                                  ? `${e.objectiveCode ? `${e.objectiveCode} · ` : ''}${e.projectName ? `[${e.projectName}] ` : ''}${e.cleanTitle || e.title}`
+                                  : `${e.start_time || ''} ${e.title}`;
+                              return (
+                                <div key={i} title={pillLabel} className={cn("text-[9px] font-bold px-1.5 py-0.5 rounded truncate leading-tight shadow-sm flex items-center gap-1",
+                                  e.source === 'google_calendar'
+                                    ? 'bg-[#4285F4]/10 text-[#4285F4] border border-[#4285F4]/20'
+                                    : e.source === 'nurofin_task'
+                                      ? isTaskDone
+                                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20'
+                                        : e.ceoPriority === 'P1'
+                                          ? 'bg-accent-red/10 text-accent-red border border-accent-red/25'
+                                          : 'bg-accent-orange/10 text-accent-orange border border-accent-orange/20'
+                                    : e.type === 'meeting' ? 'bg-accent-blue/10 text-accent-blue border border-accent-blue/20'
+                                    : 'bg-accent-green/10 text-accent-green border border-accent-green/20'
+                                )}>
+                                  {e.source === 'google_calendar' ? <Globe className="w-2.5 h-2.5 flex-shrink-0" /> : null}
+                                  <span className={cn("truncate", isTaskDone && e.source === 'nurofin_task' && "line-through")}>{pillLabel}</span>
+                                </div>
+                              );
+                            })}
                             {dayEvents.length > 3 && (
-                              <span className="text-[9px] font-bold text-text-muted text-center block mt-1 hover:text-text-primary transition-colors bg-surface-hover rounded py-0.5">+{dayEvents.length - 3} more</span>
+                              <button
+                                type="button"
+                                onClick={ev => { ev.stopPropagation(); setMonthDayModalDate(dateStr); }}
+                                className="w-full text-[9px] font-bold text-accent-blue text-center block mt-1 hover:bg-accent-blue/10 bg-surface-hover rounded py-0.5 cursor-pointer"
+                              >
+                                +{dayEvents.length - 3} more
+                              </button>
                             )}
                           </div>
                         </div>
@@ -3114,14 +3384,128 @@ export default function PlannerPage() {
         )}
       </AnimatePresence>
 
+      {/* Monthly Day Details Modal (all tasks, objective codes, projects, finished vs left) */}
+      <AnimatePresence>
+        {monthDayModalDate && (() => {
+          const dayItems = getEventsForDate(monthDayModalDate, 'all');
+          const taskItems = dayItems.filter(e => e.source === 'nurofin_task');
+          const doneCnt = taskItems.filter(e => e.status === 'completed' || e.status === 'done').length;
+          const leftCnt = taskItems.length - doneCnt;
+          return (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm" onClick={() => setMonthDayModalDate(null)}>
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                onClick={ev => ev.stopPropagation()}
+                className="bg-surface-card border border-border-subtle rounded-2xl p-5 shadow-2xl w-full max-w-2xl max-h-[82vh] flex flex-col gap-3"
+              >
+                <div className="flex items-center justify-between border-b border-border-subtle pb-3">
+                  <div>
+                    <h3 className="text-base font-extrabold text-text-primary">{monthDayModalDate} — Day Breakdown</h3>
+                    <p className="text-xs text-text-secondary mt-0.5">
+                      ✓ {doneCnt} Finished · ⏳ {leftCnt} Still Left · {dayItems.length - taskItems.length} Events
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedDate(new Date(`${monthDayModalDate}T12:00:00`));
+                        setActiveTab('day');
+                        setMonthDayModalDate(null);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-accent-blue text-white text-xs font-bold cursor-pointer"
+                    >
+                      Open Day Timeline
+                    </button>
+                    <button type="button" onClick={() => setMonthDayModalDate(null)} className="p-1.5 rounded-lg hover:bg-surface-hover text-text-secondary cursor-pointer">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+                <div className="overflow-y-auto space-y-2 pr-1">
+                  {dayItems.map((e, i) => {
+                    const isDone = e.status === 'completed' || e.status === 'done';
+                    return (
+                      <div
+                        key={i}
+                        onClick={() => {
+                          if (e.source === 'nurofin_task') {
+                            const fullTask = allTasks.find(t => String(t.id) === String(e.id));
+                            if (fullTask) {
+                              setMonthDayModalDate(null);
+                              setSelectedTaskDetails(fullTask);
+                              setTaskDetailsOpen(true);
+                            }
+                          }
+                        }}
+                        className={cn(
+                          'p-3 rounded-xl border bg-background-primary flex items-start justify-between gap-3',
+                          e.source === 'nurofin_task' ? 'cursor-pointer hover:border-accent-blue/50' : 'border-border-subtle',
+                          isDone ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-border-subtle'
+                        )}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {e.ceoPriority && <PriorityBadge p={e.ceoPriority} />}
+                            {e.objectiveCode && <CodeChip code={e.objectiveCode} size="xs" />}
+                            {e.source === 'nurofin_task' && (
+                              <span className={cn(
+                                'text-[9px] font-bold px-1.5 py-0.5 rounded uppercase',
+                                isDone ? 'bg-emerald-500/15 text-emerald-600' : 'bg-amber-500/15 text-amber-600'
+                              )}>
+                                {isDone ? 'Finished' : 'Still Left'}
+                              </span>
+                            )}
+                            <span className={cn('text-xs font-bold text-text-primary', isDone && e.source === 'nurofin_task' && 'line-through text-text-secondary')}>
+                              {e.cleanTitle || e.title}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-text-secondary">
+                            {e.projectName && <span className="px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue font-semibold">{e.projectName}</span>}
+                            {e.objectiveTitle && <span>{e.departmentCode ? `${e.departmentCode} · ` : ''}{e.objectiveTitle}</span>}
+                            {e.assignee_name && <span className="font-semibold text-text-primary">Assignee: {e.assignee_name}</span>}
+                            {e.pushed_to_next_day && (
+                              <span className="px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 font-semibold">
+                                {formatPushedRange(e.pushed_from_date, e.pushed_to_date || e.date)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <span className="font-mono text-[11px] font-bold text-text-secondary shrink-0">
+                          {e.start_time ? `${e.start_time}${e.end_time ? `–${e.end_time}` : ''}` : (e.source === 'nurofin_task' ? 'Anytime' : '')}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
+      </AnimatePresence>
+
       {/* Task Details Modal */}
       <AnimatePresence>
         {taskDetailsOpen && selectedTaskDetails && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
             <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="bg-surface-card border border-border-subtle rounded-xl p-6 shadow-xl w-full max-w-lg flex flex-col gap-4">
-              <div className="flex justify-between items-center border-b border-border-subtle pb-4">
-                <h3 className="text-lg font-bold text-text-primary">{selectedTaskDetails.title}</h3>
-                <span className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-md shadow-sm border ${selectedTaskDetails.status === 'completed' ? 'bg-accent-green/10 text-accent-green border-accent-green/20' : 'bg-accent-blue/10 text-accent-blue border-accent-blue/20'}`}>
+              <div className="flex justify-between items-center border-b border-border-subtle pb-4 gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {(selectedTaskDetails.ceo_priority || priorityByTaskId[Number(selectedTaskDetails.id)]) && (
+                      <PriorityBadge p={selectedTaskDetails.ceo_priority || priorityByTaskId[Number(selectedTaskDetails.id)]} />
+                    )}
+                    {taskLinksMap[String(selectedTaskDetails.id)]?.full_code && (
+                      <CodeChip code={taskLinksMap[String(selectedTaskDetails.id)].full_code} size="xs" />
+                    )}
+                  </div>
+                  <h3 className="text-lg font-bold text-text-primary">
+                    {stripTaskCodePrefix(selectedTaskDetails.title, taskLinksMap[String(selectedTaskDetails.id)]?.full_code)}
+                  </h3>
+                </div>
+                <span className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-md shadow-sm border shrink-0 ${selectedTaskDetails.status === 'completed' ? 'bg-accent-green/10 text-accent-green border-accent-green/20' : 'bg-accent-blue/10 text-accent-blue border-accent-blue/20'}`}>
                   {selectedTaskDetails.status.replace('_', ' ')}
                 </span>
               </div>
@@ -3130,11 +3514,35 @@ export default function PlannerPage() {
                   <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Description</h4>
                   <p className="text-sm text-text-primary">{selectedTaskDetails.description || 'No description provided.'}</p>
                 </div>
-                <div className="flex gap-4">
+                <div className="flex flex-wrap gap-4">
                   <div>
                     <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Due Date</h4>
-                    <p className="text-sm text-text-primary">{selectedTaskDetails.dueDate}</p>
+                    <p className="text-sm text-text-primary">{selectedTaskDetails.dueDate || '—'}</p>
                   </div>
+                  {(selectedTaskDetails.projectName || (selectedTaskDetails.projectId && projects.find((p: any) => String(p.id) === String(selectedTaskDetails.projectId))?.name)) && (
+                    <div>
+                      <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Project</h4>
+                      <p className="text-sm font-semibold text-accent-blue">
+                        {selectedTaskDetails.projectName || projects.find((p: any) => String(p.id) === String(selectedTaskDetails.projectId))?.name}
+                      </p>
+                    </div>
+                  )}
+                  {taskLinksMap[String(selectedTaskDetails.id)] && (
+                    <div>
+                      <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Objective</h4>
+                      <p className="text-sm text-text-primary">
+                        {taskLinksMap[String(selectedTaskDetails.id)].department?.name} · {taskLinksMap[String(selectedTaskDetails.id)].title}
+                      </p>
+                    </div>
+                  )}
+                  {selectedTaskDetails.pushed_to_next_day && (
+                    <div>
+                      <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Schedule Push</h4>
+                      <p className="text-sm font-semibold text-amber-600 dark:text-amber-400">
+                        {formatPushedRange(selectedTaskDetails.pushed_from_date, selectedTaskDetails.pushed_to_date || selectedTaskDetails.scheduledDate)}
+                      </p>
+                    </div>
+                  )}
                   <div>
                     <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-1">Priority</h4>
                     <span className={`text-[10px] font-extrabold uppercase px-2.5 py-1 rounded-md shadow-sm border ${selectedTaskDetails.priority === 'high' ? 'bg-accent-red/10 text-accent-red border-accent-red/20' : selectedTaskDetails.priority === 'medium' ? 'bg-accent-orange/10 text-accent-orange border-accent-orange/20' : 'bg-text-secondary/10 text-text-secondary border-text-secondary/20'}`}>

@@ -189,7 +189,10 @@ function DepartmentList() {
             <div key={d.id} className="relative group/card">
               <DeptCard d={d} quarter={data.quarter} />
               {director && (
-                <div className="absolute bottom-3 right-3 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity">
+                <div
+                  className="absolute bottom-3 right-3 opacity-0 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity"
+                  onClick={e => e.stopPropagation()}
+                >
                   <HoldToDelete compact label={`Delete ${d.name}`} onConfirm={() => remove(d)} />
                 </div>
               )}

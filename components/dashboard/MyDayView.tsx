@@ -35,6 +35,7 @@ import { Meeting, Project } from '@/types';
 import { today, isoDay } from './Widgets';
 import { TeammateUser } from './QuickAddTaskInput';
 import { PriorityBadge } from '@/components/timeline/PriorityChip';
+import { stripTaskCodePrefix } from '@/components/targets/ui';
 import { EditMeetingModal } from './EditMeetingModal';
 
 interface MyDayViewProps {
@@ -955,7 +956,7 @@ export function MyDayView({
               const isSubtask = Boolean(t.parent_id);
               const isCompleting = completingTaskIds.has(t.id);
               const isIssue = (t as any).source === 'issue' || (t as any).is_issue || t.title.startsWith('[Issue]');
-              const displayTitle = t.title.replace(/^\[Issue\]\s*/i, '');
+              const displayTitle = stripTaskCodePrefix(t.title.replace(/^\[Issue\]\s*/i, ''));
               const assigneeName = t.assigned_to_name || teammates?.find(u => Number(u.id) === Number(t.assigned_to_id))?.name;
               const isAssignedToMe = String(t.assigned_to_id) === String(currentUserId) || (!t.assigned_to_id && !t.assigned_to_name);
 
@@ -1179,7 +1180,7 @@ export function MyDayView({
             <div className="space-y-1.5 mt-2">
               {completedTasks.map(t => {
                 const isIssue = (t as any).source === 'issue' || (t as any).is_issue || t.title.startsWith('[Issue]');
-                const displayTitle = t.title.replace(/^\[Issue\]\s*/i, '');
+                const displayTitle = stripTaskCodePrefix(t.title.replace(/^\[Issue\]\s*/i, ''));
                 const pName = t.project_name || projects?.find(p => Number(p.id) === Number(t.project_id))?.name;
                 const parentTitle = t.parent_title || allTasks?.find(p => Number(p.id) === Number(t.parent_id))?.title;
                 return (
