@@ -26,6 +26,7 @@ import {
   CalendarClock,
   TrendingUp,
   Lightbulb,
+  ClipboardCheck,
   X,
 } from 'lucide-react';
 import { useStore } from '@/lib/store';
@@ -51,6 +52,7 @@ export const getNavSections = (isAdmin: boolean, userProfile: any): NavSection[]
       { label: 'Departments', href: '/departments', icon: Building2 },
       // Runway holds salaries and capital: shown to the CEO only (the API refuses everyone else too).
       ...((userProfile?.role || '').toLowerCase() === 'ceo' ? [{ label: 'Runway', href: '/runway', icon: TrendingUp }] : []),
+      ...((userProfile?.role || '').toLowerCase() === 'ceo' ? [{ label: 'Client Feedback', href: '/client-feedback', icon: ClipboardCheck }] : []),
       { label: 'Deadlines', href: '/deadlines', icon: CalendarClock },
       { label: 'Projects', href: '/projects', icon: Briefcase },
       { label: 'Task Center', href: '/workcenter', icon: CheckSquare },
