@@ -24,6 +24,7 @@ import { WCTask, workcenterService } from '@/services/workcenter';
 import { issuesService } from '@/services/issues';
 import { departmentTargetsService } from '@/services/departmentTargets';
 import { usersService, UserAvailabilityResponse } from '@/services/users';
+import { plannerService, ScheduleEvent } from '@/services/planner';
 import type { PriorityItem } from '@/services/timeline';
 import { useStore } from '@/lib/store';
 import { canSetPriority } from '@/components/timeline/PriorityChip';
@@ -206,6 +207,7 @@ export function PlanMyDayModal({
   const [slotStart, setSlotStart] = useState('10:00');
   const [slotEnd, setSlotEnd] = useState('11:00');
   const [slotDbAvailability, setSlotDbAvailability] = useState<UserAvailabilityResponse | null>(null);
+  const [assigneeDayEvents, setAssigneeDayEvents] = useState<ScheduleEvent[]>([]);
   const [p1Warning, setP1Warning] = useState<string | null>(null);
   const [pendingDoTodayTask, setPendingDoTodayTask] = useState<WCTask | null>(null);
   const [confirmCloseWarning, setConfirmCloseWarning] = useState(false);
@@ -250,12 +252,20 @@ export function PlanMyDayModal({
       if (isTaskItem && initialPlanPriority.task_id) {
         const matchedTask = [...(allAssignedTasks || []), ...(overdueTasks || []), ...(todayTasks || [])]
           .find(t => Number(t.id) === Number(initialPlanPriority.task_id));
-        if (matchedTask) {
-          setSchedulingTask(matchedTask);
-          setSlotDate(now);
-          setSlotStart((matchedTask.scheduled_start_time || '10:00').slice(0, 5));
-          setSlotEnd((matchedTask.scheduled_end_time || '11:00').slice(0, 5));
-        }
+        const targetTask = matchedTask || ({
+          id: Number(initialPlanPriority.task_id),
+          title: initialPlanPriority.title,
+          status: initialPlanPriority.status || 'todo',
+          priority: 'medium',
+          ceo_priority: initialPlanPriority.priority,
+          assigned_to_id: initialPlanPriority.owner?.id ?? null,
+          deadline: initialPlanPriority.deadline || null,
+          subtasks: [],
+        } as unknown as WCTask);
+        setSchedulingTask(targetTask);
+        setSlotDate(now);
+        setSlotStart((targetTask.scheduled_start_time || '10:00').slice(0, 5));
+        setSlotEnd((targetTask.scheduled_end_time || '11:00').slice(0, 5));
       } else {
         setSchedulingObjective(initialPlanPriority);
         setSlotDate(now);
@@ -338,8 +348,7 @@ export function PlanMyDayModal({
       if (completedLocally.has(Number(t.id))) continue;
       const meta = getTaskPriorityMeta(t, priorityRanks, priorityTasksById);
       const isMine = !currentUserId || String(t.assigned_to_id) === String(currentUserId);
-      const isUnassignedPriority = !t.assigned_to_id && meta.isPrioritySection;
-      if (!isMine && !isUnassignedPriority) continue;
+      if (!isMine) continue;
       if (!map.has(Number(t.id))) map.set(Number(t.id), t);
     }
 
@@ -441,9 +450,27 @@ export function PlanMyDayModal({
     return (isNaN(h) ? 9 : h) * 60 + (isNaN(m) ? 0 : m);
   };
 
+  const targetScheduleUserId = schedulingTask?.assigned_to_id || schedulingObjective?.owner?.id || (currentUserId ? Number(currentUserId) : null);
+  const targetScheduleUserName = schedulingTask?.assigned_to_name || schedulingObjective?.owner?.name || 'Your';
+
   const checkOverlap = (startStr: string, endStr: string, ignoreTaskId?: number, targetDate: string = now) => {
     const sMin = toMinutes(startStr);
     const eMin = toMinutes(endStr);
+
+    if (targetScheduleUserId && String(targetScheduleUserId) !== String(currentUserId)) {
+      const evtConflict = assigneeDayEvents.find(ev => {
+        const evDate = (ev.date || (ev.start ? ev.start.slice(0, 10) : '')).slice(0, 10);
+        if (evDate && evDate !== targetDate) return false;
+        const st = ev.start_time || (ev.start && ev.start.includes('T') ? ev.start.slice(11, 16) : '');
+        const et = ev.end_time || (ev.end && ev.end.includes('T') ? ev.end.slice(11, 16) : '');
+        if (!st) return false;
+        const ms = toMinutes(st);
+        const me = et ? toMinutes(et) : ms + 60;
+        return sMin < me && eMin > ms;
+      });
+      if (evtConflict) return { conflict: true, title: evtConflict.title, kind: (evtConflict.type === 'meeting' ? 'meeting' : 'task') as 'task' | 'meeting' };
+      return { conflict: false, title: '', kind: 'task' as const };
+    }
 
     const candidateTasks = [...myPlanningPool, ...(todayTasks || [])];
     const seen = new Set<number>();
@@ -483,13 +510,20 @@ export function PlanMyDayModal({
   );
 
   useEffect(() => {
-    if (!isOpen || (!schedulingTask && !schedulingObjective) || !currentUserId || !slotStart || !slotEnd || slotEnd <= slotStart) {
+    if (!isOpen || (!schedulingTask && !schedulingObjective) || !targetScheduleUserId) {
       setSlotDbAvailability(null);
+      setAssigneeDayEvents([]);
       return;
     }
+    const targetDate = slotDate || now;
     const ctrl = new AbortController();
+    plannerService.getSchedule(Number(targetScheduleUserId), targetDate, targetDate)
+      .then(res => setAssigneeDayEvents(res?.schedule || []))
+      .catch(() => setAssigneeDayEvents([]));
+
+    if (!slotStart || !slotEnd || slotEnd <= slotStart) return () => ctrl.abort();
     const timer = setTimeout(() => {
-      usersService.checkAvailability(currentUserId, slotDate || now, slotStart, slotEnd, schedulingTask?.id && schedulingTask.id > 0 ? schedulingTask.id : undefined, ctrl.signal)
+      usersService.checkAvailability(String(targetScheduleUserId), targetDate, slotStart, slotEnd, schedulingTask?.id && schedulingTask.id > 0 ? schedulingTask.id : undefined, ctrl.signal)
         .then(setSlotDbAvailability)
         .catch(() => {});
     }, 150);
@@ -497,7 +531,7 @@ export function PlanMyDayModal({
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [isOpen, schedulingTask, schedulingObjective, currentUserId, slotDate, slotStart, slotEnd, now]);
+  }, [isOpen, schedulingTask, schedulingObjective, targetScheduleUserId, slotDate, slotStart, slotEnd, now]);
 
   if (!isOpen) return null;
 
@@ -558,7 +592,7 @@ export function PlanMyDayModal({
           title: schedulingObjective.title,
           priority: 'medium',
           ...(isCeo ? { ceo_priority: schedulingObjective.priority } : {}),
-          assigned_to_id: currentUserId ? Number(currentUserId) : undefined,
+          assigned_to_id: schedulingObjective.owner?.id ? Number(schedulingObjective.owner.id) : (currentUserId ? Number(currentUserId) : undefined),
           deadline: schedulingObjective.deadline || targetDate,
           scheduled_date: targetDate,
           scheduled_start_time: slotStart,
@@ -1154,6 +1188,29 @@ export function PlanMyDayModal({
                 className="rounded-md border border-border-subtle bg-background-secondary px-2 py-0.5 text-[11px] text-text-primary"
               />
             </div>
+
+            {targetScheduleUserId && String(targetScheduleUserId) !== String(currentUserId) && (
+              <div className="p-2 rounded-lg bg-background-secondary border border-border-subtle text-[11px] space-y-1">
+                <div className="font-bold text-text-primary">
+                  {targetScheduleUserName}&apos;s planned schedule on {slotDate || now}:
+                </div>
+                {assigneeDayEvents.length === 0 ? (
+                  <div className="text-emerald-600 dark:text-emerald-400 font-medium">Completely free all day (09:00 – 18:00)</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {assigneeDayEvents.map((ev, i) => {
+                      const st = ev.start_time || (ev.start && ev.start.includes('T') ? ev.start.slice(11, 16) : '');
+                      const et = ev.end_time || (ev.end && ev.end.includes('T') ? ev.end.slice(11, 16) : '');
+                      return (
+                        <span key={i} className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20 font-medium">
+                          {st ? `${st}${et ? `–${et}` : ''}` : 'All day'} · {ev.title}
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-1.5">
               {SLOTS.map(s => {

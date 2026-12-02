@@ -963,12 +963,31 @@ export function MyDayView({
                     isCompleting && "bg-accent-blue/10 border-accent-blue/40 shadow-sm"
                   )}
                 >
-                  {/* Left: Checkbox + Title + Badges */}
+                  {/* Left: Time Block (matching Meeting card) + Checkbox + Title + Badges */}
                   <div className="flex items-start gap-3 min-w-0 flex-1">
                     <button
                       type="button"
+                      onClick={() => {
+                        setTimingTask(t);
+                        setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
+                        setTimingStart((t.scheduled_start_time || '10:00').slice(0, 5));
+                        setTimingEnd((t.scheduled_end_time || '11:00').slice(0, 5));
+                      }}
+                      title="Update task scheduled day & timing"
+                      className="flex flex-col items-center justify-center w-14 py-1.5 px-1 rounded-xl bg-background-primary border border-border-subtle hover:border-accent-blue/50 text-center shrink-0 cursor-pointer transition-colors"
+                    >
+                      <span className="text-[11px] font-bold text-text-primary leading-tight">
+                        {t.scheduled_start_time ? t.scheduled_start_time.slice(0, 5) : 'Set'}
+                      </span>
+                      <span className="text-[9px] uppercase tracking-wider font-bold text-text-secondary">
+                        {t.scheduled_end_time ? t.scheduled_end_time.slice(0, 5) : 'Time'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => handleCheckTask(t.id)}
-                      className="mt-0.5 text-text-secondary hover:text-accent-blue transition-colors cursor-pointer shrink-0"
+                      className="mt-1 text-text-secondary hover:text-accent-blue transition-colors cursor-pointer shrink-0"
                       title={isIssue ? "Resolve issue" : "Mark as completed"}
                     >
                       {isCompleting ? (
@@ -986,12 +1005,15 @@ export function MyDayView({
                           type="button"
                           onClick={() => onOpenTaskPanel(t)}
                           className={cn(
-                            "text-[13.5px] font-semibold text-text-primary hover:text-accent-blue text-left transition-all whitespace-normal break-words cursor-pointer",
+                            "text-[13.5px] font-bold text-text-primary hover:text-accent-blue text-left transition-all whitespace-normal break-words cursor-pointer",
                             isCompleting && "line-through text-text-secondary/60 opacity-60"
                           )}
                         >
                           {displayTitle}
                         </button>
+
+                        {/* CEO Priority Pill (only P1/P2/P3 assigned by CEO) */}
+                        <PriorityBadge p={(t as any).ceo_priority} />
 
                         {/* Issue Badge */}
                         {isIssue && (
@@ -999,42 +1021,36 @@ export function MyDayView({
                             <AlertCircle size={10} className="stroke-[2.5]" /> Issue
                           </span>
                         )}
-
-                        {/* CEO Priority Pill (only P1/P2/P3 assigned by CEO) */}
-                        <PriorityBadge p={(t as any).ceo_priority} />
                       </div>
 
-                      {/* Context Badges: Project, Parent Subtask, Assignee, Timing */}
-                      <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[11px] text-text-secondary">
-                        {/* Project Badge */}
+                      {/* Context Badges: Assignee, Project, Subtask, Date */}
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5 text-[11px] text-text-secondary">
+                        {/* Assignee Badge */}
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-[11px] shrink-0">
+                          <User size={10} className="stroke-[2.5]" />
+                          <span className="truncate max-w-[140px] sm:max-w-none">{isAssignedToMe ? `Myself (@${currentUserName || 'me'})` : `@${assigneeName || 'Teammate'}`}</span>
+                        </span>
+
                         {hasProject && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-accent-blue/15 text-accent-blue font-bold text-xs border border-accent-blue/30 shadow-2xs shrink-0">
-                            <Hash size={11} className="stroke-[2.5]" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-accent-blue/15 text-accent-blue font-bold text-[11px] border border-accent-blue/30 shrink-0">
+                            <Hash size={10} className="stroke-[2.5]" />
                             <span className="truncate max-w-[120px] sm:max-w-[150px]">{pName}</span>
                           </span>
                         )}
 
-                        {/* Subtask / Parent Hierarchy Badge */}
                         {isSubtask && (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-400 font-bold text-xs border border-purple-500/30 shadow-2xs shrink-0">
-                            <CornerDownRight size={11} className="stroke-[2.5]" />
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/15 text-purple-600 dark:text-purple-400 font-bold text-[11px] border border-purple-500/30 shrink-0">
+                            <CornerDownRight size={10} className="stroke-[2.5]" />
                             <span className="truncate max-w-[130px] sm:max-w-[200px]">Subtask of: <strong className="font-extrabold">{parentTitle || 'Parent Task'}</strong></span>
                           </span>
                         )}
 
                         {t.subtasks && t.subtasks.length > 0 && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 text-xs font-semibold shrink-0">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-purple-500/10 text-purple-600 dark:text-purple-400 text-[11px] font-semibold shrink-0">
                             <span>🌳 {t.subtasks.filter((st: any) => isDone(st.status)).length}/{t.subtasks.length} subtasks</span>
                           </span>
                         )}
 
-                        {/* Assignee Badge (Always visible & prominent) */}
-                        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 font-bold text-xs shadow-2xs shrink-0">
-                          <User size={11} className="stroke-[2.5]" />
-                          <span className="truncate max-w-[140px] sm:max-w-none">{isAssignedToMe ? `Assigned: Myself (@${currentUserName || 'me'})` : `Assigned: @${assigneeName || 'Teammate'}`}</span>
-                        </span>
-
-                        {/* Planned / Deadline date badge */}
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-text-secondary">
                           <Calendar size={11} className="text-accent-blue" />
                           <span>
@@ -1047,33 +1063,6 @@ export function MyDayView({
                             })()}
                           </span>
                         </span>
-
-                        {/* Interactive Task Timing Badge (e.g. 10:00 – 11:00) */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setTimingTask(t);
-                            setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
-                            setTimingStart((t.scheduled_start_time || '10:00').slice(0, 5));
-                            setTimingEnd((t.scheduled_end_time || '11:00').slice(0, 5));
-                          }}
-                          className={cn(
-                            "inline-flex items-center gap-1 px-2 py-0.5 rounded-lg font-semibold text-xs transition-all cursor-pointer font-mono",
-                            t.scheduled_start_time && t.scheduled_end_time
-                              ? "bg-accent-blue/15 text-accent-blue border border-accent-blue/30 hover:bg-accent-blue/25"
-                              : "bg-background-primary border border-border-subtle hover:border-accent-blue/40 text-text-secondary hover:text-text-primary font-sans"
-                          )}
-                          title="Update task scheduled day & timing"
-                        >
-                          <Clock size={11} className="text-accent-blue stroke-[2.5]" />
-                          <span>
-                            {t.scheduled_start_time && t.scheduled_end_time
-                              ? `${t.scheduled_start_time.slice(0, 5)} – ${t.scheduled_end_time.slice(0, 5)}`
-                              : t.scheduled_start_time
-                                ? t.scheduled_start_time.slice(0, 5)
-                                : 'Set Time (e.g. 10 to 11)'}
-                          </span>
-                        </button>
                       </div>
                     </div>
                   </div>

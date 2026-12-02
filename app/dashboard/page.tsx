@@ -19,6 +19,7 @@ import {
   PanelRight,
   Flag,
   MessageSquare,
+  Bell,
 } from 'lucide-react';
 import { useStore } from '@/lib/store';
 import { cn } from '@/utils/cn';
@@ -64,6 +65,20 @@ export default function DashboardPage() {
   const [expandedPriorityKey, setExpandedPriorityKey] = useState<string | null>(null);
   const [expandedPriorityDetail, setExpandedPriorityDetail] = useState<any | null>(null);
   const [priorityScope, setPriorityScope] = useState<'mine' | 'team' | 'objectives'>('mine');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'scheduled' | 'unscheduled' | 'stale3d'>('all');
+  const [priorityWeekOffset, setPriorityWeekOffset] = useState<number>(0);
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>([]);
+  const [ceoPinnedKeys, setCeoPinnedKeys] = useState<string[]>([]);
+  const [canPinForCeo, setCanPinForCeo] = useState<boolean>(false);
+  const [pinDelegates, setPinDelegates] = useState<number[]>([]);
+  const [showDelegateMenu, setShowDelegateMenu] = useState(false);
+  const [expandedObjParents, setExpandedObjParents] = useState<Record<number, boolean>>({});
+  const [remindersMap, setRemindersMap] = useState<Record<string, string>>(() => {
+    if (typeof window === 'undefined') return {};
+    try { return JSON.parse(localStorage.getItem('cos_reminders_map') || '{}'); } catch { return {}; }
+  });
+  const [openReminderKey, setOpenReminderKey] = useState<string | null>(null);
+  const [customRemDays, setCustomRemDays] = useState<string>('');
   const scopeInitRef = React.useRef(false);
   useEffect(() => {
     if (isDirector && !scopeInitRef.current) {
@@ -116,6 +131,13 @@ export default function DashboardPage() {
 
   const loadCeoPriorities = useCallback(() => {
     prioritiesService.mine().then(r => { if (r && Array.isArray(r.items)) setCeoPriorities(r.items); }).catch(() => {});
+    prioritiesService.getPins().then(p => {
+      if (!p) return;
+      setPinnedKeys(p.my_pins || []);
+      setCeoPinnedKeys(p.ceo_pins || []);
+      setCanPinForCeo(Boolean(p.can_pin_for_ceo));
+      setPinDelegates(p.delegates || []);
+    }).catch(() => {});
   }, []);
 
   const loadTasks = useCallback(() => {
@@ -197,7 +219,7 @@ export default function DashboardPage() {
     loadMeetings();
     loadProjects();
     loadTeammates();
-  }, [loadOverview, loadCeoPriorities, loadTasks, loadPlannerTasks, loadMeetings, loadProjects, loadTeammates]);
+  }, [me, loadOverview, loadCeoPriorities, loadTasks, loadPlannerTasks, loadMeetings, loadProjects, loadTeammates]);
 
   useEffect(() => { 
     loadObjectives(); 
@@ -486,7 +508,7 @@ export default function DashboardPage() {
       if (kind === 'task') {
         const t = directTask || taskByIdMap.get(Number(id));
         const done = Boolean(t && isTaskDone(t.status));
-        if (!done && t && (t.scheduled_date || t.scheduled_start_time)) {
+        if (t && (t.scheduled_date || t.scheduled_start_time)) {
           pushSched(t.assigned_to_name || 'Unassigned', t.scheduled_date, t.scheduled_start_time, t.scheduled_end_time);
         }
         return {
@@ -499,13 +521,12 @@ export default function DashboardPage() {
       const objDone = Boolean(
         objectiveNode && (objectiveNode.status === 'done' || Number(objectiveNode.progress || 0) >= 100)
       );
-      if (!objDone && objectiveNode) {
+      if (objectiveNode) {
         const collectObjTasks = (node: any) => {
           for (const ot of node.tasks || []) {
             if (!ot || !ot.id) continue;
             const wc = taskByIdMap.get(Number(ot.id));
-            const done = Boolean(ot.done || (wc && isTaskDone(wc.status)));
-            if (!done && wc && (wc.scheduled_date || wc.scheduled_start_time)) {
+            if (wc && (wc.scheduled_date || wc.scheduled_start_time)) {
               pushSched(
                 wc.assigned_to_name || ot.assignee?.name || 'Unassigned',
                 wc.scheduled_date,
@@ -569,7 +590,6 @@ export default function DashboardPage() {
 
     for (const pi of ceoPriorities || []) {
       if (!PRIO_RANK[pi.priority]) continue;
-      if (!showAllTeam && (pi.status === 'done' || pi.status === 'completed')) continue;
       const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
       const itemId = isTask ? Number(pi.task_id) : Number(pi.objective_id);
       const key = isTask ? `task-${itemId}` : `obj-${itemId}`;
@@ -579,24 +599,22 @@ export default function DashboardPage() {
       const wcTask = isTask ? taskByIdMap.get(itemId) : undefined;
       const schedInfo = resolveScheduleInfo(isTask ? 'task' : 'objective', itemId, ov?.node, wcTask);
 
-      // Show user's own priorities + unassigned priorities by default (CEO can toggle "All Priorities" to see everyone's)
+      // Show user's own priorities by default (CEO can toggle "All Priorities" to see everyone's)
       if (isDirector && !showAllTeam) {
-        if (schedInfo.isCompleted) continue;
-        const isUnassigned = !pi.owner || pi.owner.id == null;
         const ownedByMe = pi.owner?.id != null && String(pi.owner.id) === me;
         const hasMyTask = isTask
-          ? Boolean(wcTask && (!wcTask.assigned_to_id || String(wcTask.assigned_to_id) === me))
+          ? Boolean(wcTask && String(wcTask.assigned_to_id) === me)
           : Boolean(
               ov?.node && (
-                (ov.node.tasks || []).some((t: any) => !t.done && (!t.assignee?.id || String(t.assignee?.id) === me)) ||
+                (ov.node.tasks || []).some((t: any) => !t.done && String(t.assignee?.id) === me) ||
                 (ov.node.children || []).some((c: any) =>
                   c.status !== 'done' && (
-                    !c.owner?.id || String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.done && (!t.assignee?.id || String(t.assignee?.id) === me))
+                    String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.done && String(t.assignee?.id) === me)
                   )
                 )
               )
             );
-        if (!isUnassigned && !ownedByMe && !hasMyTask) continue;
+        if (!ownedByMe && !hasMyTask) continue;
       }
 
       seenKeys.add(key);
@@ -955,8 +973,8 @@ export default function DashboardPage() {
 
         {/* Action Controls */}
         <div className="flex items-center gap-2.5 flex-wrap">
-          {/* CEO Mode Switcher (Focus vs Team Pulse) */}
-          {isDirector && (
+          {/* CEO / HOD Mode Switcher (Focus vs Team Pulse) */}
+          {(isDirector || (overview?.departments || []).some(d => String(d.hod?.id) === me)) && (
             <div className="flex items-center bg-background-secondary p-1 rounded-2xl border border-border-subtle shadow-xs">
               <button
                 type="button"
@@ -1009,8 +1027,33 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* 2. CORE WORKSPACE: Priorities (P1, P2, P3) + My Day OR CEO Team Pulse */}
-      {viewMode === 'pulse' && isDirector ? (
+      {/* 2. CORE WORKSPACE: Priorities (P1, P2, P3) + My Day OR CEO/HOD Team Pulse */}
+      {viewMode === 'pulse' && (isDirector || (overview?.departments || []).some(d => String(d.hod?.id) === me)) ? (() => {
+        const hodDepts = (overview?.departments || []).filter(d => String(d.hod?.id) === me);
+        const hodDeptIds = hodDepts.map(d => Number(d.id));
+        const hodDeptNames = hodDepts.map(d => d.name);
+        const memberSet = new Set<string>();
+        if (!isDirector && me) {
+          memberSet.add(me);
+          const walkMembers = (node: any) => {
+            if (!node) return;
+            if (node.owner?.id != null) memberSet.add(String(node.owner.id));
+            for (const ot of node.tasks || []) {
+              if (ot?.assignee?.id != null) memberSet.add(String(ot.assignee.id));
+            }
+            for (const c of node.children || []) walkMembers(c);
+          };
+          for (const d of hodDepts) {
+            for (const o of d.objectives_tree || []) walkMembers(o);
+          }
+          for (const t of allFlattenedTasks) {
+            const linkDept = taskLinksMap[String(t.id)]?.department?.id;
+            if (linkDept != null && hodDeptIds.includes(Number(linkDept)) && t.assigned_to_id != null) {
+              memberSet.add(String(t.assigned_to_id));
+            }
+          }
+        }
+        return (
         <CeoTeamPulse
           teammates={teammates}
           tasks={searchedTasks}
@@ -1023,8 +1066,12 @@ export default function DashboardPage() {
           onOpenTaskPanel={t => setPanel({ kind: 'task', task: t })}
           onAssignToTeammate={handleAssignToTeammate}
           onRefresh={refreshAll}
+          hodDepartmentNames={!isDirector ? hodDeptNames : undefined}
+          hodMemberIds={!isDirector ? Array.from(memberSet) : undefined}
+          hodDeptIds={!isDirector ? hodDeptIds : undefined}
         />
-      ) : (
+        );
+      })() : (
         <div className="space-y-5">
           {/* PRIORITIES & ALL OBJECTIVES (CEO defaults to All Team Priorities and can browse All Objectives to set/change priorities) */}
           <div className="bg-background-secondary border border-border-subtle rounded-2xl p-4 sm:p-5 space-y-2.5">
@@ -1065,6 +1112,64 @@ export default function DashboardPage() {
                       </button>
                     </div>
                   )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {([
+                      ['all', 'All'],
+                      ['scheduled', 'Scheduled'],
+                      ['unscheduled', 'Not Scheduled'],
+                      ['stale3d', 'No Update (3+ Days)'],
+                    ] as const).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setPriorityFilter(mode)}
+                        className={cn(
+                          'px-2 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors',
+                          priorityFilter === mode ? 'bg-accent-blue text-white border-accent-blue' : 'bg-background-secondary text-text-secondary border-border-subtle hover:text-text-primary'
+                        )}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <div className="inline-flex items-center rounded-lg border border-border-subtle bg-background-secondary text-[11px] ml-1">
+                      <button type="button" onClick={() => setPriorityWeekOffset(w => w - 1)} className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer">← Prev</button>
+                      <button type="button" onClick={() => setPriorityWeekOffset(0)} className="px-2 py-0.5 font-semibold text-text-primary cursor-pointer">
+                        {priorityWeekOffset === 0 ? 'This Week' : priorityWeekOffset < 0 ? `${Math.abs(priorityWeekOffset)}w ago` : `+${priorityWeekOffset}w`}
+                      </button>
+                      <button type="button" onClick={() => setPriorityWeekOffset(w => w + 1)} className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer">Next →</button>
+                    </div>
+                    {isDirector && (
+                      <div className="relative ml-1">
+                        <button
+                          type="button"
+                          onClick={() => setShowDelegateMenu(v => !v)}
+                          className="px-2 py-0.5 rounded-lg border border-border-subtle bg-background-secondary text-[11px] font-semibold text-text-secondary hover:text-text-primary cursor-pointer"
+                        >
+                          Pinning Access
+                        </button>
+                        {showDelegateMenu && (
+                          <div className="absolute right-0 mt-1 w-56 rounded-xl border border-border-subtle bg-background-secondary shadow-xl p-2 z-50 max-h-60 overflow-y-auto">
+                            <div className="text-[11px] font-bold text-text-secondary px-1.5 pb-1">Allow user to pin for CEO:</div>
+                            {teammates.filter(u => String(u.id) !== me).map(u => (
+                              <label key={u.id} className="flex items-center gap-2 px-1.5 py-1 text-xs hover:bg-background-primary rounded cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={pinDelegates.includes(Number(u.id))}
+                                  onChange={async () => {
+                                    const uid = Number(u.id);
+                                    const nextAllowed = !pinDelegates.includes(uid);
+                                    setPinDelegates(prev => nextAllowed ? [...prev, uid] : prev.filter(x => x !== uid));
+                                    await prioritiesService.setPinDelegate(uid, nextAllowed).catch(() => {});
+                                  }}
+                                />
+                                <span className="truncate">{u.name}</span>
+                              </label>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   {priorityScope !== 'objectives' && (
                     <div className="inline-flex items-center bg-background-primary border border-border-subtle rounded-lg p-0.5 text-[11px]">
                       <button
@@ -1175,167 +1280,440 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {prioritiesList.map(item => {
-                    const isExpanded = inspectMode === 'dropdown' && expandedPriorityKey === item.key;
-                    const pCls = item.pLabel === 'P1'
-                      ? 'bg-accent-red/15 text-accent-red border-accent-red/30'
-                      : item.pLabel === 'P2'
-                        ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
-                        : 'bg-accent-blue/10 text-accent-blue border-accent-blue/25';
-                    return (
-                      <div key={item.key} className="rounded-xl border border-border-subtle bg-background-primary">
-                        <div className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-surface-hover rounded-xl transition-colors">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            {isCeo ? (
-                              <PriorityPicker
-                                objectiveId={item.kind === 'objective' ? item.id : undefined}
-                                taskId={item.kind === 'task' ? item.id : undefined}
-                                value={item.pLabel}
-                                canEdit={isCeo}
-                                onChanged={() => {
-                                  loadCeoPriorities();
-                                  loadOverview();
-                                  loadTasks();
-                                }}
-                              />
-                            ) : (
-                              <span className={cn('font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md border shrink-0', pCls)}>
-                                {item.pLabel}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPriority(item)}
-                              className="min-w-0 flex-1 text-left cursor-pointer"
-                            >
-                              <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">{item.title}</div>
-                              <div className="text-[11px] text-text-secondary truncate">
-                                {item.departmentName}
-                                {item.objectiveTitle ? ` · ${item.objectiveTitle}` : ''}
-                                {` · ${item.ownerName}`}
-                                {item.updatesCount > 0 ? ` · ${item.updatesCount} updates` : ''}
-                              </div>
-                            </button>
-                          </div>
-                          <div className="shrink-0 flex flex-wrap items-center justify-end gap-2">
-                            {item.isCompleted ? (
-                              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1">
-                                <CheckCircle2 size={11} /> Already Completed
-                              </span>
-                            ) : item.schedules.length > 0 ? (
-                              <span
-                                className="px-2 py-0.5 rounded-md bg-accent-blue/10 text-accent-blue text-[11px] font-semibold"
-                                title={item.schedules.map(s => `${s.user}: ${formatISTDate(s.date)}${s.start ? ` ${s.start}${s.end ? `–${s.end}` : ''}` : ''}`).join('\n')}
-                              >
-                                Scheduled: {item.schedules[0].user} · {formatISTDate(item.schedules[0].date)}
-                                {item.schedules[0].start ? ` ${item.schedules[0].start}${item.schedules[0].end ? `–${item.schedules[0].end}` : ''}` : ''}
-                                {item.schedules.length > 1 ? ` +${item.schedules.length - 1}` : ''}
-                              </span>
-                            ) : (
-                              <span className="px-2 py-0.5 rounded-md bg-background-secondary border border-border-subtle text-text-secondary text-[10.5px] font-semibold">
-                                Not scheduled
-                              </span>
-                            )}
-                            {isDirector && (
+                  {(() => {
+                    const threeDaysAgo = Date.now() - 3 * 24 * 60 * 60 * 1000;
+                    const getUpdatedMs = (it: typeof prioritiesList[number]) => {
+                      const u = (it.rawItem as any)?.updated_at || it.objectiveNode?.updated_at || (it.task as any)?.updated_at;
+                      return u ? new Date(u).getTime() : 0;
+                    };
+                    const filtered = prioritiesList
+                      .filter(item => {
+                        if (priorityFilter === 'scheduled' && item.schedules.length === 0) return false;
+                        if (priorityFilter === 'unscheduled' && item.schedules.length > 0) return false;
+                        if (priorityFilter === 'stale3d') {
+                          const upd = getUpdatedMs(item);
+                          const isStale = upd > 0 ? upd < threeDaysAgo : item.updatesCount === 0;
+                          if (!isStale || item.isCompleted) return false;
+                        }
+                        if (priorityWeekOffset !== 0 && item.date) {
+                          const d = new Date(item.date);
+                          const nowD = new Date();
+                          const day = nowD.getDay();
+                          const diffToMon = (day === 0 ? -6 : 1 - day) + priorityWeekOffset * 7;
+                          const start = new Date(nowD); start.setDate(nowD.getDate() + diffToMon); start.setHours(0, 0, 0, 0);
+                          const end = new Date(start); end.setDate(start.getDate() + 6); end.setHours(23, 59, 59, 999);
+                          if (!isNaN(d.getTime()) && (d < start || d > end)) return false;
+                        }
+                        return true;
+                      })
+                      .sort((a, b) => {
+                        const aPin = pinnedKeys.includes(a.key) ? 0 : 1;
+                        const bPin = pinnedKeys.includes(b.key) ? 0 : 1;
+                        if (aPin !== bPin) return aPin - bPin;
+                        if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1;
+                        const aToday = a.date === now ? 0 : 1;
+                        const bToday = b.date === now ? 0 : 1;
+                        return aToday - bToday;
+                      });
+
+                    // Group sub-objectives under their main objective when both are in the list
+                    const objIdSet = new Set(filtered.filter(i => i.kind === 'objective').map(i => i.id));
+                    const childrenByParent = new Map<number, typeof filtered>();
+                    const topLevel: typeof filtered = [];
+                    for (const it of filtered) {
+                      const pid = (it.rawItem as any)?.parent_id ?? it.objectiveNode?.parent_id ?? null;
+                      if (it.kind === 'objective' && pid && objIdSet.has(Number(pid)) && !pinnedKeys.includes(it.key)) {
+                        const arr = childrenByParent.get(Number(pid)) || [];
+                        arr.push(it);
+                        childrenByParent.set(Number(pid), arr);
+                      } else {
+                        topLevel.push(it);
+                      }
+                    }
+
+                    const renderRow = (item: typeof prioritiesList[number], isSub = false) => {
+                      const isExpanded = inspectMode === 'dropdown' && expandedPriorityKey === item.key;
+                      const isPinned = pinnedKeys.includes(item.key);
+                      const isPinnedForCeo = ceoPinnedKeys.includes(item.key);
+                      const pCls = item.pLabel === 'P1'
+                        ? 'bg-accent-red/15 text-accent-red border-accent-red/30'
+                        : item.pLabel === 'P2'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30'
+                          : 'bg-accent-blue/10 text-accent-blue border-accent-blue/25';
+
+                      const origDl = (item.rawItem as any)?.original_deadline || item.objectiveNode?.original_deadline || (item.task as any)?.original_deadline || null;
+                      const dlMoved = Boolean(origDl && item.date && String(origDl).slice(0, 10) !== String(item.date).slice(0, 10));
+                      const overdueDays = !item.isCompleted && item.date && item.date < now
+                        ? Math.max(1, Math.round((new Date(now).getTime() - new Date(item.date).getTime()) / 86400000))
+                        : 0;
+                      const extendedDays = dlMoved && origDl && item.date
+                        ? Math.round((new Date(item.date).getTime() - new Date(String(origDl).slice(0, 10)).getTime()) / 86400000)
+                        : 0;
+                      const startDt = (item.task as any)?.start_date || (item.rawItem as any)?.start_date || (item.task as any)?.created_at || null;
+                      const doneDt = (item.task as any)?.actual_completion_date || (item.rawItem as any)?.actual_completion_date || null;
+                      const updMs = getUpdatedMs(item);
+                      const isStale3d = !item.isCompleted && (updMs > 0 ? updMs < threeDaysAgo : item.updatesCount === 0);
+
+                      const subs = item.kind === 'objective' ? (childrenByParent.get(item.id) || []) : [];
+                      const distinctSubOwners = new Set(subs.map(s => s.ownerName).filter(o => o && o !== 'Unassigned'));
+                      const allBranchOwners = new Set([item.ownerName, ...subs.map(s => s.ownerName)].filter(o => o && o !== 'Unassigned'));
+                      const autoShowSubs = distinctSubOwners.size >= 2 || allBranchOwners.size >= 2;
+                      const subsVisible = autoShowSubs || Boolean(expandedObjParents[item.id]);
+
+                      const makeFallbackPriorityTarget = (): PriorityItem => item.rawItem || ({
+                        kind: item.kind,
+                        objective_id: item.kind === 'objective' ? item.id : -item.id,
+                        task_id: item.kind === 'task' ? item.id : null,
+                        full_code: item.code || '',
+                        title: item.title,
+                        priority: item.pLabel,
+                        department: { id: 0, name: item.departmentName, short_code: '' },
+                        deadline: item.date,
+                        progress: 0,
+                        status: item.status,
+                        owner: item.task?.assigned_to_id ? { id: Number(item.task.assigned_to_id), name: item.ownerName } : (item.objectiveNode?.owner || null),
+                        link: '',
+                      } as any);
+
+                      return (
+                        <div key={item.key} className={cn('rounded-xl border border-border-subtle bg-background-primary', isPinned && 'border-accent-blue/50 bg-accent-blue/[0.03]', isSub && 'ml-6 border-l-2 border-l-accent-blue/40')}>
+                          <div className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-surface-hover rounded-xl transition-colors">
+                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                              {isPinned && <span className="px-1.5 py-0.5 rounded bg-accent-blue text-white text-[9.5px] font-bold shrink-0">Pinned</span>}
+                              {isCeo ? (
+                                <PriorityPicker
+                                  objectiveId={item.kind === 'objective' ? item.id : undefined}
+                                  taskId={item.kind === 'task' ? item.id : undefined}
+                                  value={item.pLabel}
+                                  canEdit={isCeo}
+                                  onChanged={() => {
+                                    loadCeoPriorities();
+                                    loadOverview();
+                                    loadTasks();
+                                  }}
+                                />
+                              ) : (
+                                <span className={cn('font-mono text-[11px] font-extrabold px-2 py-0.5 rounded-md border shrink-0', pCls)}>
+                                  {item.pLabel}
+                                </span>
+                              )}
                               <button
                                 type="button"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  openInTeamPulse(item.pLabel, item.code || '');
-                                }}
-                                className="px-2 py-1 rounded-lg bg-background-secondary hover:bg-surface-hover border border-border-subtle text-text-secondary hover:text-accent-blue text-[11px] font-semibold transition-colors cursor-pointer"
-                                title="Inspect employees for this priority in Team Pulse"
+                                onClick={() => handleOpenPriority(item)}
+                                className="min-w-0 flex-1 text-left cursor-pointer"
                               >
-                                Team View
-                              </button>
-                            )}
-                            {!item.isCompleted && item.rawItem && (
-                              <button
-                                type="button"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  setPlanPriorityTarget(item.rawItem!);
-                                  setPlanMyDayOpen(true);
-                                }}
-                                className="px-2 py-1 rounded-lg bg-accent-blue/10 hover:bg-accent-blue text-accent-blue hover:text-white border border-accent-blue/25 text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1"
-                                title="Plan this priority in Plan My Day"
-                              >
-                                <Sun size={11} />
-                                <span>Plan</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenPriority(item)}
-                              className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
-                            >
-                              <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now && !item.isCompleted ? 'text-accent-red' : 'text-text-secondary')}>
-                                {item.date ? formatISTDate(item.date) : 'No deadline'}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                      {isExpanded && (
-                        <div className="px-4 py-3 border-t border-border-subtle bg-background-secondary/60 space-y-2 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-text-secondary uppercase text-[10.5px]">
-                              {item.kind === 'objective' ? 'Objectives & Updates' : 'Task Follow-ups'}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => item.kind === 'objective' ? setPanel({ kind: 'objective', id: item.id }) : item.task && setPanel({ kind: 'task', task: item.task })}
-                              className="text-accent-blue font-semibold hover:underline cursor-pointer"
-                            >
-                              Open Full Drawer
-                            </button>
-                          </div>
-
-                          {item.kind === 'objective' && expandedPriorityDetail?.children?.length > 0 && (
-                            <div className="space-y-1">
-                              {expandedPriorityDetail.children.map((sub: any) => (
-                                <div key={sub.id} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-background-primary border border-border-subtle">
-                                  <span className="font-medium truncate">{sub.code} {sub.title}</span>
-                                  <span className="text-[11px] text-text-secondary shrink-0">{sub.deadline ? formatISTDate(sub.deadline) : '—'}</span>
+                                <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">{item.title}</div>
+                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
+                                  <span className="truncate">
+                                    {item.departmentName}
+                                    {item.objectiveTitle ? ` · ${item.objectiveTitle}` : ''}
+                                    {` · ${item.ownerName}`}
+                                    {item.updatesCount > 0 ? ` · ${item.updatesCount} updates` : ''}
+                                  </span>
+                                  {overdueDays > 0 && (
+                                    <span className="px-1.5 py-0.2 rounded bg-accent-red/10 text-accent-red font-bold text-[10px]">{overdueDays}d overdue</span>
+                                  )}
+                                  {extendedDays > 0 && (
+                                    <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400 font-bold text-[10px]">+{extendedDays}d extended</span>
+                                  )}
+                                  {startDt && (
+                                    <span className="px-1.5 py-0.2 rounded bg-background-secondary border border-border-subtle text-[10px]">Started {formatISTDate(String(startDt).slice(0, 10))}</span>
+                                  )}
+                                  {isStale3d && (
+                                    <span className="px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-400 font-bold text-[10px]">Update needed (3d+)</span>
+                                  )}
                                 </div>
-                              ))}
+                              </button>
+                            </div>
+                            <div className="shrink-0 flex flex-wrap items-center justify-end gap-1.5">
+                              {item.isCompleted ? (() => {
+                                const schedDate = item.schedules[0]?.date || (item.task as any)?.scheduled_date || (item.rawItem as any)?.scheduled_date || null;
+                                const schedStart = item.schedules[0]?.start || (item.task as any)?.scheduled_start_time || (item.rawItem as any)?.scheduled_start_time || null;
+                                const schedEnd = item.schedules[0]?.end || (item.task as any)?.scheduled_end_time || (item.rawItem as any)?.scheduled_end_time || null;
+                                const extHours = (item.task as any)?.extended_time ?? (item.rawItem as any)?.extended_time ?? null;
+                                const effDoneDt = doneDt || (item.rawItem as any)?.updated_at || item.objectiveNode?.updated_at || null;
+                                let tookLabel = '';
+                                if (schedStart && schedEnd) {
+                                  const [sh, sm] = String(schedStart).split(':').map(Number);
+                                  const [eh, em] = String(schedEnd).split(':').map(Number);
+                                  const mins = (eh * 60 + em) - (sh * 60 + sm);
+                                  if (mins > 0) tookLabel = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins}m`;
+                                } else if (effDoneDt && startDt) {
+                                  const diffDays = Math.round((new Date(String(effDoneDt).slice(0, 10)).getTime() - new Date(String(startDt).slice(0, 10)).getTime()) / 86400000);
+                                  if (!isNaN(diffDays) && diffDays >= 0) tookLabel = `${Math.max(1, diffDays)}d`;
+                                }
+                                return (
+                                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1 flex-wrap">
+                                    <CheckCircle2 size={11} /> Completed
+                                    {schedDate ? ` · Sched ${formatISTDate(String(schedDate).slice(0, 10))}` : ''}
+                                    {schedStart ? ` ${String(schedStart).slice(0, 5)}${schedEnd ? `–${String(schedEnd).slice(0, 5)}` : ''}` : ''}
+                                    {tookLabel ? ` (took ${tookLabel})` : ''}
+                                    {extHours ? ` · +${extHours}h extended` : ''}
+                                    {extendedDays > 0 ? ` · +${extendedDays}d extended` : ''}
+                                    {effDoneDt ? ` · Done ${formatISTDate(String(effDoneDt).slice(0, 10))}` : ''}
+                                  </span>
+                                );
+                              })() : item.schedules.length > 0 ? (
+                                <span
+                                  className="px-2 py-0.5 rounded-md bg-accent-blue/10 text-accent-blue text-[11px] font-semibold"
+                                  title={item.schedules.map(s => `${s.user}: ${formatISTDate(s.date)}${s.start ? ` ${s.start}${s.end ? `–${s.end}` : ''}` : ''}`).join('\n')}
+                                >
+                                  Scheduled: {item.schedules[0].user} · {formatISTDate(item.schedules[0].date)}
+                                  {item.schedules[0].start ? ` ${item.schedules[0].start}${item.schedules[0].end ? `–${item.schedules[0].end}` : ''}` : ''}
+                                  {item.schedules.length > 1 ? ` +${item.schedules.length - 1}` : ''}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setPlanPriorityTarget(makeFallbackPriorityTarget());
+                                    setPlanMyDayOpen(true);
+                                  }}
+                                  className="px-2 py-0.5 rounded-md bg-accent-blue/10 hover:bg-accent-blue border border-accent-blue/30 text-accent-blue hover:text-white text-[10.5px] font-semibold cursor-pointer transition-colors"
+                                  title="Click to schedule this task/priority"
+                                >
+                                  Schedule
+                                </button>
+                              )}
+
+                              <div className="relative">
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setOpenReminderKey(prev => prev === item.key ? null : item.key);
+                                    setCustomRemDays(remindersMap[item.key]?.replace(/d$/, '') || '');
+                                  }}
+                                  className={cn(
+                                    'px-1.5 py-0.5 rounded-lg border text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors',
+                                    remindersMap[item.key]
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30'
+                                      : 'bg-background-secondary hover:bg-accent-blue/10 border-border-subtle text-text-secondary hover:text-accent-blue'
+                                  )}
+                                  title={remindersMap[item.key] ? `Reminder every ${remindersMap[item.key]}` : 'Set custom reminder days'}
+                                >
+                                  <Bell size={11} />
+                                  {remindersMap[item.key] && <span>{remindersMap[item.key]}</span>}
+                                </button>
+                                {openReminderKey === item.key && (
+                                  <div
+                                    onClick={e => e.stopPropagation()}
+                                    className="absolute right-0 mt-1 w-44 rounded-xl border border-border-subtle bg-background-secondary shadow-xl p-2 z-50 space-y-1.5"
+                                  >
+                                    <div className="text-[10.5px] font-bold text-text-secondary">Remind every (days)</div>
+                                    <div className="flex items-center gap-1">
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={365}
+                                        placeholder="e.g. 5"
+                                        value={customRemDays}
+                                        onChange={e => setCustomRemDays(e.target.value)}
+                                        className="w-16 rounded-md border border-border-subtle bg-background-primary px-1.5 py-1 text-xs outline-none focus:border-accent-blue"
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const d = parseInt(customRemDays, 10);
+                                          setRemindersMap(prev => {
+                                            const next = { ...prev };
+                                            if (!isNaN(d) && d > 0) next[item.key] = `${d}d`;
+                                            else delete next[item.key];
+                                            localStorage.setItem('cos_reminders_map', JSON.stringify(next));
+                                            return next;
+                                          });
+                                          setOpenReminderKey(null);
+                                        }}
+                                        className="px-2 py-1 rounded-md bg-accent-blue text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Save
+                                      </button>
+                                      {remindersMap[item.key] && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setRemindersMap(prev => {
+                                              const next = { ...prev };
+                                              delete next[item.key];
+                                              localStorage.setItem('cos_reminders_map', JSON.stringify(next));
+                                              return next;
+                                            });
+                                            setOpenReminderKey(null);
+                                          }}
+                                          className="px-1.5 py-1 rounded-md text-accent-red text-[11px] font-semibold cursor-pointer"
+                                        >
+                                          Clear
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  window.dispatchEvent(new CustomEvent('cos:create-subtask', { detail: { parentId: item.id, parentTitle: item.title, kind: item.kind } }));
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-background-secondary hover:bg-accent-blue/10 border border-border-subtle text-text-secondary hover:text-accent-blue text-[10.5px] font-semibold cursor-pointer"
+                                title="Create sub-task in Global Task Bar"
+                              >
+                                + Sub
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={async e => {
+                                  e.stopPropagation();
+                                  const nextPinned = !isPinned;
+                                  setPinnedKeys(prev => nextPinned ? [item.key, ...prev.filter(k => k !== item.key)] : prev.filter(k => k !== item.key));
+                                  await prioritiesService.setPin(item.key, nextPinned, false).catch(() => {});
+                                }}
+                                className={cn(
+                                  'px-2 py-0.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer transition-colors',
+                                  isPinned
+                                    ? 'bg-accent-blue text-white border-accent-blue'
+                                    : 'bg-background-secondary hover:bg-accent-blue/10 border-border-subtle text-text-secondary hover:text-accent-blue'
+                                )}
+                                title={isPinned ? 'Unpin from my Overview' : 'Pin to my Overview'}
+                              >
+                                {isPinned ? 'Unpin' : 'Pin'}
+                              </button>
+
+                              {!isDirector && canPinForCeo && (
+                                <button
+                                  type="button"
+                                  onClick={async e => {
+                                    e.stopPropagation();
+                                    const nextCeoPinned = !isPinnedForCeo;
+                                    setCeoPinnedKeys(prev => nextCeoPinned ? [item.key, ...prev.filter(k => k !== item.key)] : prev.filter(k => k !== item.key));
+                                    await prioritiesService.setPin(item.key, nextCeoPinned, true).catch(() => {});
+                                  }}
+                                  className={cn(
+                                    'px-2 py-0.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer transition-colors',
+                                    isPinnedForCeo
+                                      ? 'bg-purple-600 text-white border-purple-600'
+                                      : 'bg-background-secondary hover:bg-purple-500/10 border-border-subtle text-text-secondary hover:text-purple-600'
+                                  )}
+                                  title={isPinnedForCeo ? 'Remove pin from CEO Overview' : 'Pin onto CEO Overview'}
+                                >
+                                  {isPinnedForCeo ? 'Pinned for CEO' : 'Pin for CEO'}
+                                </button>
+                              )}
+
+                              {subs.length > 0 && !autoShowSubs && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    setExpandedObjParents(prev => ({ ...prev, [item.id]: !prev[item.id] }));
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-background-secondary border border-border-subtle text-[10.5px] font-semibold text-accent-blue cursor-pointer"
+                                >
+                                  {subsVisible ? `Hide ${subs.length} sub` : `+${subs.length} sub`}
+                                </button>
+                              )}
+
+                              {isDirector && (
+                                <button
+                                  type="button"
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    openInTeamPulse(item.pLabel, item.code || '');
+                                  }}
+                                  className="px-2 py-0.5 rounded-lg bg-background-secondary hover:bg-surface-hover border border-border-subtle text-text-secondary hover:text-accent-blue text-[10.5px] font-semibold transition-colors cursor-pointer"
+                                  title="Inspect employees for this priority in Team Pulse"
+                                >
+                                  Team View
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleOpenPriority(item)}
+                                className="text-right shrink-0 flex items-center gap-2 cursor-pointer"
+                              >
+                                <span className={cn('text-[11.5px] font-semibold', item.date && item.date <= now && !item.isCompleted ? 'text-accent-red' : 'text-text-secondary')}>
+                                  {dlMoved && (
+                                    <span className="line-through opacity-60 mr-1.5 text-text-secondary">{formatISTDate(String(origDl).slice(0, 10))}</span>
+                                  )}
+                                  {item.date ? formatISTDate(item.date) : 'No deadline'}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+
+                          {subsVisible && subs.length > 0 && (
+                            <div className="px-3 pb-2.5 space-y-1.5">
+                              {subs.map(sub => renderRow(sub, true))}
                             </div>
                           )}
 
-                          <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-                            {item.kind === 'objective' ? (
-                              (expandedPriorityDetail?.updates || item.objectiveNode?.updates || []).length > 0 ? (
-                                (expandedPriorityDetail?.updates || item.objectiveNode?.updates || []).map((u: any) => (
-                                  <div key={u.id} className="p-2 rounded-lg bg-background-primary border border-border-subtle">
-                                    <div className="text-[10.5px] text-text-secondary">
-                                      <b className="text-text-primary">{formatISTDate(u.created_at)}</b> · <span className="font-mono">{formatISTTime(u.created_at, { withTimezone: false })}</span> · <b className="text-accent-blue">{u.user?.name || 'Teammate'}</b>
+                          {isExpanded && (
+                            <div className="px-4 py-3 border-t border-border-subtle bg-background-secondary/60 space-y-2 text-xs">
+                              <div className="flex items-center justify-between">
+                                <span className="font-bold text-text-secondary uppercase text-[10.5px]">
+                                  {item.kind === 'objective' ? 'Objectives & Updates' : 'Task Follow-ups'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => item.kind === 'objective' ? setPanel({ kind: 'objective', id: item.id }) : item.task && setPanel({ kind: 'task', task: item.task })}
+                                  className="text-accent-blue font-semibold hover:underline cursor-pointer"
+                                >
+                                  Open Full Drawer
+                                </button>
+                              </div>
+
+                              {item.kind === 'objective' && expandedPriorityDetail?.children?.length > 0 && (
+                                <div className="space-y-1">
+                                  {expandedPriorityDetail.children.map((sub: any) => (
+                                    <div key={sub.id} className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-background-primary border border-border-subtle">
+                                      <span className="font-medium truncate">{sub.code} {sub.title}</span>
+                                      <span className="text-[11px] text-text-secondary shrink-0">{sub.deadline ? formatISTDate(sub.deadline) : '—'}</span>
                                     </div>
-                                    <div className="text-[12px] text-text-primary mt-0.5">{u.text}</div>
-                                  </div>
-                                ))
-                              ) : (
-                                <div className="text-text-secondary italic">No updates yet.</div>
-                              )
-                            ) : (
-                              (expandedPriorityDetail?.comments || []).length > 0 ? (
-                                (expandedPriorityDetail?.comments || []).map((c: any) => (
-                                  <div key={c.id} className="p-2 rounded-lg bg-background-primary border border-border-subtle">
-                                    <div className="text-[10.5px] text-text-secondary">
-                                      <b className="text-text-primary">{formatISTDate(c.created_at)}</b> · <span className="font-mono">{formatISTTime(c.created_at, { withTimezone: false })}</span> · <b className="text-accent-blue">{c.user_name || 'Teammate'}</b>
-                                    </div>
-                                    <div className="text-[12px] text-text-primary mt-0.5">{c.content}</div>
-                                  </div>
-                                ))
-                              ) : (
-                                <div className="text-text-secondary italic">No follow-ups yet.</div>
-                              )
-                            )}
-                          </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                                {item.kind === 'objective' ? (
+                                  (expandedPriorityDetail?.updates || item.objectiveNode?.updates || []).length > 0 ? (
+                                    (expandedPriorityDetail?.updates || item.objectiveNode?.updates || []).map((u: any) => (
+                                      <div key={u.id} className="p-2 rounded-lg bg-background-primary border border-border-subtle">
+                                        <div className="text-[10.5px] text-text-secondary">
+                                          <b className="text-text-primary">{formatISTDate(u.created_at)}</b> · <span className="font-mono">{formatISTTime(u.created_at, { withTimezone: false })}</span> · <b className="text-accent-blue">{u.user?.name || 'Teammate'}</b>
+                                        </div>
+                                        <div className="text-[12px] text-text-primary mt-0.5">{u.text}</div>
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="text-text-secondary italic">No updates yet.</div>
+                                  )
+                                ) : (
+                                  (expandedPriorityDetail?.comments || []).length > 0 ? (
+                                    (expandedPriorityDetail?.comments || []).map((c: any) => (
+                                      <div key={c.id} className="p-2 rounded-lg bg-background-primary border border-border-subtle">
+                                        <div className="text-[10.5px] text-text-secondary">
+                                          <b className="text-text-primary">{formatISTDate(c.created_at)}</b> · <span className="font-mono">{formatISTTime(c.created_at, { withTimezone: false })}</span> · <b className="text-accent-blue">{c.user_name || 'Teammate'}</b>
+                                        </div>
+                                        <div className="text-[12px] text-text-primary mt-0.5">{c.content}</div>
+                                      </div>
+                                    ))
+                                  ) : (
+                                    <div className="text-text-secondary italic">No follow-ups yet.</div>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
+                      );
+                    };
+
+                    return topLevel.map(item => renderRow(item, false));
+                  })()}
                 </div>
               )}
           </div>

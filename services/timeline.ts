@@ -117,6 +117,12 @@ export const prioritiesService = {
     call<any>(`/department-targets/objectives/${objective_id}`, json('PUT', { priority })),
   setTask: (task_id: number, priority: Priority | null) =>
     call<any>(`/workcenter/${task_id}?ceo_priority=${encodeURIComponent(priority || '')}`, { method: 'PUT' }),
+  getPins: () =>
+    call<{ my_pins: string[]; ceo_pins: string[]; can_pin_for_ceo: boolean; delegates: number[] }>(`/priorities/pins`),
+  setPin: (item_key: string, pinned: boolean, for_ceo = false) =>
+    call<any>(`/priorities/pins`, json('POST', { item_key, pinned, for_ceo })),
+  setPinDelegate: (user_id: number, allowed: boolean) =>
+    call<any>(`/priorities/pin-delegates`, json('POST', { user_id, allowed })),
 };
 
 // ---- date helpers shared by the timeline UI

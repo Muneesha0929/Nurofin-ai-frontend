@@ -1074,7 +1074,7 @@ export default function PlannerPage() {
   const todayStr = formatDateStr(new Date());
   const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const weekDayNums = [1, 2, 3, 4, 5, 6, 0];
-  const dailyHours = Array.from({ length: 24 }, (_, i) => i);
+  const dailyHours = Array.from({ length: 13 }, (_, i) => i + 9);
   
   const timeOptions = Array.from({ length: 48 }, (_, i) => {
     const hour = Math.floor(i / 2);
@@ -2439,7 +2439,6 @@ export default function PlannerPage() {
                                 </p>
                               )}
                               {userName && <p className="text-[10px] opacity-80 font-bold uppercase tracking-wider">{userName}</p>}
-                              {evt.description && <p className="text-xs opacity-70 line-clamp-1">{evt.description}</p>}
                             </>
                           )}
                           {(evt.start_time || evt.time) && (
