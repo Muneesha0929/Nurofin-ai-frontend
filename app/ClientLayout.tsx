@@ -37,6 +37,8 @@ export default function ClientLayout({
   const pathname = usePathname();
   const router = useRouter();
   const isLoginPage = pathname === '/login';
+  const isFeedbackPage = pathname === '/feedback' || pathname?.startsWith('/feedback/');
+  const isPublicPage = isLoginPage || isFeedbackPage;
   const [isMounted, setIsMounted] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
@@ -51,7 +53,12 @@ export default function ClientLayout({
     window.fetch = async (...args) => {
       const res = await originalFetch(...args);
       const url = typeof args[0] === 'string' ? args[0] : (args[0] as Request)?.url || '';
-      if (res.status === 401 && url.includes('/api/v1/') && !window.location.pathname.includes('/login')) {
+      if (
+        res.status === 401 &&
+        url.includes('/api/v1/') &&
+        !window.location.pathname.includes('/login') &&
+        !window.location.pathname.startsWith('/feedback')
+      ) {
         localStorage.removeItem('auth_token');
         window.location.replace('/login');
       }
@@ -64,6 +71,11 @@ export default function ClientLayout({
 
   // Auth Guard & User Profile loader: Redirect to login if no token is found, fetch me details if exists
   useEffect(() => {
+    if (isFeedbackPage) {
+      setCheckingAuth(false);
+      return;
+    }
+
     const token = localStorage.getItem('auth_token');
     
     if (isLoginPage) {
@@ -116,7 +128,7 @@ export default function ClientLayout({
     } else {
       router.replace('/login');
     }
-  }, [isLoginPage, router, updateUserProfile]);
+  }, [isLoginPage, isFeedbackPage, router, updateUserProfile]);
 
   // Instantiate React Query client
   const [queryClient] = useState(() => new QueryClient({
@@ -306,8 +318,8 @@ export default function ClientLayout({
     }
   }, [themeColor, customColor]);
 
-  // If we are on the login page, render full viewport without sidebar/topbar shell
-  if (isLoginPage) {
+  // If we are on a public page (login or public client feedback), render full viewport without sidebar/topbar shell
+  if (isPublicPage) {
     return (
       <QueryClientProvider client={queryClient}>
         <div className="min-h-screen bg-background-primary text-text-primary relative overflow-hidden">
