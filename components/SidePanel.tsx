@@ -129,16 +129,32 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
   const [busy, setBusy] = useState(false);
   const { userProfile } = useStore();
   const [prio, setPrio] = useOptimistic<Priority | null>(o?.priority ?? null);
+  const [people, setPeople] = useState<{ id: number; name: string }[]>([]);
+  const [editingObj, setEditingObj] = useState(false);
+  const [objTitle, setObjTitle] = useState('');
+  const [objDesc, setObjDesc] = useState('');
+  const [savingObj, setSavingObj] = useState(false);
 
   const load = useCallback(() => {
     api.getObjective(id).then(res => {
       setO(res);
       setCustomPct(String(Math.round(res.progress)));
+      setObjTitle(res.title || '');
+      setObjDesc(res.description || '');
     }).catch(e => setError(e.message));
   }, [id]);
 
   useEffect(() => { setO(null); load(); }, [load]);
-  useEffect(() => { projectsService.getProjects().then(setProjects).catch(() => {}); }, []);
+  useEffect(() => {
+    projectsService.getProjects().then(setProjects).catch(() => {});
+    const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : '';
+    if (token) {
+      fetch('/api/v1/users?limit=200', { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .then(j => setPeople((j.data || []).map((u: any) => ({ id: Number(u.id), name: u.full_name || u.name || u.email }))))
+        .catch(() => {});
+    }
+  }, []);
 
   useEffect(() => {
     const onLive = () => load();
@@ -165,6 +181,30 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
   const setProject = async (pid: number | null) => {
     setError('');
     try { await api.updateObjective(id, { project_id: pid }); load(); onChanged?.(); } catch (e: any) { setError(e.message); }
+  };
+
+  const setOwner = async (ownerId: number | null) => {
+    setError('');
+    try {
+      await api.updateObjective(id, { owner_id: ownerId } as any);
+      load();
+      onChanged?.();
+      window.dispatchEvent(new CustomEvent('cos:changed'));
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const saveObjectiveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!objTitle.trim()) return;
+    setSavingObj(true);
+    setError('');
+    try {
+      await api.updateObjective(id, { title: objTitle.trim(), description: objDesc.trim() } as any);
+      setEditingObj(false);
+      load();
+      onChanged?.();
+      window.dispatchEvent(new CustomEvent('cos:changed'));
+    } catch (e: any) { setError(e.message); } finally { setSavingObj(false); }
   };
 
   const post = async (e: React.FormEvent) => {
@@ -194,9 +234,35 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
         code={fullCode}
         title={o.title}
         onClose={onClose}
+        headerActions={canMoveDate ? (
+          <button
+            type="button"
+            onClick={() => setEditingObj(v => !v)}
+            className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+          >
+            <Pencil size={11} /> {editingObj ? 'Cancel' : 'Edit'}
+          </button>
+        ) : null}
       >
         {/* FIXED NON-SCROLLABLE DETAILS SECTION */}
         <div className="shrink-0 px-5 py-3.5 border-b border-border-subtle space-y-3 bg-background-secondary max-h-[55%] overflow-y-auto">
+          {editingObj && (
+            <form onSubmit={saveObjectiveEdit} className="space-y-2 p-3 rounded-xl bg-background-primary border border-border-subtle">
+              <div>
+                <Label>Title</Label>
+                <input value={objTitle} onChange={e => setObjTitle(e.target.value)} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[13px] outline-none focus:border-accent-blue" required />
+              </div>
+              <div>
+                <Label>Description</Label>
+                <textarea value={objDesc} onChange={e => setObjDesc(e.target.value)} rows={2} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12.5px] outline-none focus:border-accent-blue" />
+              </div>
+              <div className="flex justify-end">
+                <button type="submit" disabled={savingObj} className="px-3 py-1 rounded-lg bg-accent-blue text-white text-xs font-semibold cursor-pointer">
+                  {savingObj ? 'Saving…' : 'Save Changes'}
+                </button>
+              </div>
+            </form>
+          )}
           <div className="border border-border-subtle rounded-xl overflow-hidden text-[12.5px]">
             <div className="px-3 py-2 grid grid-cols-[96px_1fr] gap-2">
               <span className="text-text-secondary text-[11px] font-semibold">Director → {o.department.short_code || o.department.name.split(' ')[0]}</span>
@@ -213,7 +279,19 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-[12.5px]">
             <div>
               <Label>Owner</Label>
-              <span className="flex items-center gap-1.5"><Avatar p={o.owner} size={20} /><span className="truncate">{o.owner ? o.owner.name : 'Unassigned'}</span></span>
+              {canMoveDate ? (
+                <select
+                  aria-label="Owner"
+                  value={o.owner?.id ?? ''}
+                  onChange={e => setOwner(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full text-[11.5px] rounded-lg border border-border-subtle bg-background-primary px-2 py-1 text-text-primary"
+                >
+                  <option value="">Unassigned</option>
+                  {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              ) : (
+                <span className="flex items-center gap-1.5"><Avatar p={o.owner} size={20} /><span className="truncate">{o.owner ? o.owner.name : 'Unassigned'}</span></span>
+              )}
             </div>
             <div>
               <Label>Deadline</Label>
@@ -414,13 +492,24 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
     return () => { alive = false; };
   }, [task.id]);
 
-  // Inline Edit Mode
+  // Inline Edit Mode (deadline intentionally excluded from edit; use Move Deadline on badge)
   const [editing, setEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(task.title);
   const [editDesc, setEditDesc] = useState(task.description || '');
-  const [editDeadline, setEditDeadline] = useState(task.deadline ? task.deadline.slice(0, 10) : '');
+  const [editAssigneeId, setEditAssigneeId] = useState<string>(task.assigned_to_id ? String(task.assigned_to_id) : '');
   const [editCeoPriority, setEditCeoPriority] = useState<Priority | ''>((task as any).ceo_priority || '');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [taskPeople, setTaskPeople] = useState<{ id: number; name: string }[]>([]);
+
+  useEffect(() => {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('auth_token') || '' : '';
+    if (token) {
+      fetch('/api/v1/users?limit=200', { headers: { Authorization: `Bearer ${token}` } })
+        .then(r => r.json())
+        .then(j => setTaskPeople((j.data || []).map((u: any) => ({ id: Number(u.id), name: u.full_name || u.name || u.email }))))
+        .catch(() => {});
+    }
+  }, []);
 
   const loadTaskAndComments = useCallback(() => {
     workcenterService.getTask(task.id)
@@ -428,7 +517,7 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
         setT(prev => ({ ...prev, ...res }));
         setEditTitle(res.title || '');
         setEditDesc(res.description || '');
-        setEditDeadline(res.deadline ? res.deadline.slice(0, 10) : '');
+        setEditAssigneeId(res.assigned_to_id ? String(res.assigned_to_id) : '');
         setEditCeoPriority(((res as any).ceo_priority as Priority) || '');
       })
       .catch(() => {});
@@ -442,6 +531,15 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
   useEffect(() => {
     setLoadingComments(true);
     loadTaskAndComments();
+    const onLive = () => loadTaskAndComments();
+    window.addEventListener('task:created', onLive);
+    window.addEventListener('cos:changed', onLive);
+    window.addEventListener('app:refresh', onLive);
+    return () => {
+      window.removeEventListener('task:created', onLive);
+      window.removeEventListener('cos:changed', onLive);
+      window.removeEventListener('app:refresh', onLive);
+    };
   }, [loadTaskAndComments]);
 
   useEffect(() => {
@@ -501,11 +599,10 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
     setSavingEdit(true);
     setError('');
     try {
-      const currentDl = t.deadline ? t.deadline.slice(0, 10) : '';
       const updated = await workcenterService.updateTask(t.id, {
         title: editTitle.trim(),
         description: editDesc.trim(),
-        ...(!currentDl && editDeadline ? { deadline: editDeadline } : {}),
+        ...(editAssigneeId ? { assigned_to_id: Number(editAssigneeId) } : {}),
         ...(isCeo ? { ceo_priority: (editCeoPriority || null) as any } : {}),
       });
       setT(prev => ({ ...prev, ...updated }));
@@ -585,8 +682,11 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
             </div>
             <div className={isCeo ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}>
               <div>
-                <Label>{t.deadline ? 'Deadline (locked — use Extend)' : 'Deadline'}</Label>
-                <input type="date" value={editDeadline} disabled={!!t.deadline} onChange={e => setEditDeadline(e.target.value)} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12px] disabled:opacity-60" />
+                <Label>Assigned Person</Label>
+                <select value={editAssigneeId} onChange={e => setEditAssigneeId(e.target.value)} className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-[12px]">
+                  <option value="">Unassigned</option>
+                  {taskPeople.map(p => <option key={p.id} value={String(p.id)}>{p.name}</option>)}
+                </select>
               </div>
               {isCeo && (
                 <div>
@@ -722,16 +822,45 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
             )}
 
             {t.subtasks && t.subtasks.length > 0 && (
-              <div className="border border-border-subtle rounded-xl overflow-hidden divide-y divide-border-subtle bg-background-primary max-h-24 overflow-y-auto">
-                {t.subtasks.map((s, idx) => (
-                  <div key={s.id} className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {code && <CodeChip code={`${code}.${idx + 1}`} size="xs" />}
-                      <span className={cn('truncate font-medium', (s.status === 'completed' || s.status === 'done') && 'line-through text-text-secondary')}>{s.title}</span>
+              <div className="border border-border-subtle rounded-xl overflow-hidden divide-y divide-border-subtle bg-background-primary max-h-40 overflow-y-auto">
+                {t.subtasks.map((s: any, idx) => {
+                  const isSubDone = s.status === 'completed' || s.status === 'done';
+                  const createdStr = s.created_at ? String(s.created_at).slice(0, 16).replace('T', ' ') : '';
+                  const doneRaw = s.actual_completion_date || (isSubDone ? s.updated_at : null);
+                  const doneStr = doneRaw ? String(doneRaw).slice(0, 16).replace('T', ' ') : '';
+                  let tookStr = '';
+                  if (isSubDone && s.scheduled_start_time && s.scheduled_end_time) {
+                    const [sh, sm] = String(s.scheduled_start_time).split(':').map(Number);
+                    const [eh, em] = String(s.scheduled_end_time).split(':').map(Number);
+                    const mins = (eh * 60 + em) - (sh * 60 + sm);
+                    if (mins > 0) tookStr = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins}m`;
+                  } else if (isSubDone && doneRaw && (s.start_date || s.created_at)) {
+                    const diffMs = new Date(doneRaw).getTime() - new Date(s.start_date || s.created_at).getTime();
+                    if (!isNaN(diffMs) && diffMs >= 0) {
+                      const hrs = Math.round(diffMs / 3600000);
+                      tookStr = hrs >= 24 ? `${Math.round(hrs / 24)}d` : `${Math.max(1, hrs)}h`;
+                    }
+                  }
+                  return (
+                    <div key={s.id} className="px-3 py-2 text-xs space-y-0.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {code && <CodeChip code={`${code}.${idx + 1}`} size="xs" />}
+                          <span className={cn('truncate font-medium', isSubDone && 'line-through text-text-secondary')}>{s.title}</span>
+                        </div>
+                        <StatusChip status={s.status} />
+                      </div>
+                      <div className="text-[10.5px] text-text-secondary">
+                        Audit: {s.assigned_by_name ? `${s.assigned_by_name} assigned` : 'Assigned'} to <b>{s.assigned_to_name || 'Unassigned'}</b>
+                        {createdStr ? ` (${createdStr})` : ''}
+                        {s.scheduled_start_time ? ` · Slot ${s.scheduled_start_time}${s.scheduled_end_time ? `–${s.scheduled_end_time}` : ''}` : ''}
+                        {isSubDone
+                          ? ` → Completed${doneStr ? ` ${doneStr}` : ''}${tookStr ? ` (took ${tookStr})` : ''}${s.extended_time ? ` (+${s.extended_time}h extended)` : ''}`
+                          : ' → Still in progress'}
+                      </div>
                     </div>
-                    <StatusChip status={s.status} />
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </>

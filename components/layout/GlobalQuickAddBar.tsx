@@ -23,6 +23,19 @@ export default function GlobalQuickAddBar() {
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [teammates, setTeammates] = useState<TeammateUser[]>([]);
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
+  const [subtaskParent, setSubtaskParent] = useState<{ parentId: number; parentTitle: string } | null>(null);
+
+  useEffect(() => {
+    const onSubtask = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (detail?.parentId) {
+        setSubtaskParent({ parentId: Number(detail.parentId), parentTitle: String(detail.parentTitle || 'Task') });
+        setTimeout(() => document.getElementById('global-quick-add-input')?.focus(), 50);
+      }
+    };
+    window.addEventListener('cos:create-subtask', onSubtask);
+    return () => window.removeEventListener('cos:create-subtask', onSubtask);
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
@@ -109,6 +122,12 @@ export default function GlobalQuickAddBar() {
         )}
       >
         <div className="pointer-events-auto w-full max-w-3xl pr-0 sm:pr-16">
+          {subtaskParent && (
+            <div className="mb-1.5 flex items-center justify-between rounded-xl bg-accent-blue text-white px-3 py-1.5 text-xs font-medium shadow-lg">
+              <span>Creating sub-task for: <b>{subtaskParent.parentTitle}</b></span>
+              <button type="button" onClick={() => setSubtaskParent(null)} className="underline hover:opacity-80">Cancel</button>
+            </div>
+          )}
           <QuickAddTaskInput
             isDocked
             dropUp

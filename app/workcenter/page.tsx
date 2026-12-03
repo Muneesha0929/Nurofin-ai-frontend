@@ -4022,6 +4022,34 @@ function DetailSubtaskList({ subtasks, task, onSelectTask, onRefreshTask, onAddS
                 </button>
               )}
             </div>
+            <div className="text-[10px] text-text-secondary px-2 pb-1" style={{ marginLeft: `${depth * 16}px` }}>
+              {(() => {
+                const doneRaw = st.actual_completion_date || (isCompleted ? st.updated_at : null);
+                let tookStr = '';
+                if (isCompleted && st.scheduled_start_time && st.scheduled_end_time) {
+                  const [sh, sm] = String(st.scheduled_start_time).split(':').map(Number);
+                  const [eh, em] = String(st.scheduled_end_time).split(':').map(Number);
+                  const mins = (eh * 60 + em) - (sh * 60 + sm);
+                  if (mins > 0) tookStr = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins}m`;
+                } else if (isCompleted && doneRaw && (st.start_date || st.created_at)) {
+                  const diffMs = new Date(doneRaw).getTime() - new Date(st.start_date || st.created_at).getTime();
+                  if (!isNaN(diffMs) && diffMs >= 0) {
+                    const hrs = Math.round(diffMs / 3600000);
+                    tookStr = hrs >= 24 ? `${Math.round(hrs / 24)}d` : `${Math.max(1, hrs)}h`;
+                  }
+                }
+                return (
+                  <>
+                    Audit: {st.assigned_by_name ? `${st.assigned_by_name} assigned` : 'Assigned'} to <b>{st.assigned_to_name || 'Unassigned'}</b>
+                    {st.created_at ? ` (${String(st.created_at).slice(0, 16).replace('T', ' ')})` : ''}
+                    {st.scheduled_start_time ? ` · Slot ${st.scheduled_start_time}${st.scheduled_end_time ? `–${st.scheduled_end_time}` : ''}` : ''}
+                    {isCompleted
+                      ? ` → Completed${doneRaw ? ` (${String(doneRaw).slice(0, 16).replace('T', ' ')})` : ''}${tookStr ? ` · took ${tookStr}` : ''}${st.extended_time ? ` (+${st.extended_time}h extended)` : ''}`
+                      : ' → Still in progress'}
+                  </>
+                );
+              })()}
+            </div>
             {hasChildren && (
               <DetailSubtaskList 
                 subtasks={st.subtasks}

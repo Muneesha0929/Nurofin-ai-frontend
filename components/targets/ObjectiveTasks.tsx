@@ -840,6 +840,10 @@ function TaskRowNode({
                 )}
               </div>
             )}
+            <div className="text-[10px] text-text-secondary mt-0.5">
+              Audit: Assigned to <b>{task.assignee?.name || 'Unassigned'}</b>
+              {task.done ? ' → Completed' : ' → Still in progress'}
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-end gap-1.5 max-w-full pt-0.5">

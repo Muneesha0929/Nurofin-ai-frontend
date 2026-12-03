@@ -82,6 +82,23 @@ export function QuickAddTaskInput({
   const [selectedDeptId, setSelectedDeptId] = useState<number | null>(null);
   const [selectedObjectiveId, setSelectedObjectiveId] = useState<number | null>(null);
   const [selectedObjectiveCode, setSelectedObjectiveCode] = useState<string>('');
+  const [selectedCeoPriority, setSelectedCeoPriority] = useState<'P1' | 'P2' | 'P3' | ''>('');
+  const [deptItemKind, setDeptItemKind] = useState<'auto' | 'objective' | 'task'>('auto');
+
+  useEffect(() => {
+    const onSubtask = (e: Event) => {
+      const d = (e as CustomEvent).detail;
+      if (!d?.parentId) return;
+      if (d.kind === 'objective') {
+        setSelectedObjectiveId(Number(d.parentId));
+      } else {
+        setSelectedParentTaskId(Number(d.parentId));
+      }
+      setTimeout(() => document.getElementById('global-quick-add-input')?.focus(), 50);
+    };
+    window.addEventListener('cos:create-subtask', onSubtask);
+    return () => window.removeEventListener('cos:create-subtask', onSubtask);
+  }, []);
   const [nextAutoCode, setNextAutoCode] = useState<string>('');
   const [deadline, setDeadline] = useState<string>(today());
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -1280,6 +1297,35 @@ export function QuickAddTaskInput({
         ? `[Issue] ${cleanTitle}` 
         : cleanTitle;
 
+      // Determine whether ##Department / Objective should create an Objective / Sub-objective directly
+      const shouldCreateObjective = Boolean(
+        finalDeptId &&
+        boardQuarter &&
+        !finalParentTaskId &&
+        !isIssueMode &&
+        (deptItemKind === 'objective' || (deptItemKind === 'auto' && !selectedObjectiveId))
+      );
+
+      let targetObjectiveIdForLink: number | null = selectedObjectiveId;
+      if (shouldCreateObjective && finalDeptId && boardQuarter) {
+        const createdObj = await departmentTargetsService.createObjective({
+          department_id: finalDeptId,
+          fiscal_year: boardQuarter.fiscal_year,
+          quarter_number: boardQuarter.quarter_number,
+          parent_id: selectedObjectiveId || null,
+          title: finalTitle,
+          owner_id: finalAssigneeId || null,
+          project_id: finalProjectId || null,
+          deadline: targetDate,
+        });
+        if (createdObj?.id) {
+          targetObjectiveIdForLink = createdObj.id;
+          if (canPrio && selectedCeoPriority) {
+            await departmentTargetsService.updateObjective(createdObj.id, { priority: selectedCeoPriority }).catch(() => {});
+          }
+        }
+      }
+
       const createdTask: any = await workcenterService.createTask({
         title: finalTitle,
         deadline: targetDate,
@@ -1290,14 +1336,15 @@ export function QuickAddTaskInput({
         parent_id: finalParentTaskId || undefined,
         assigned_to_id: finalAssigneeId,
         priority: isIssueMode ? 'high' : 'medium',
+        ...(canPrio && selectedCeoPriority ? { ceo_priority: selectedCeoPriority } : {}),
         source: isIssueMode ? (createdIssueId ? `issue:${createdIssueId}` : 'issue') : undefined,
         is_issue: isIssueMode ? true : undefined,
       } as any);
 
-      // Link to selected department objective if creating a task under it (and not already nested under a task that is linked)
+      // Link to selected or newly created department objective so timing & percentage roll up automatically
       const createdId = createdTask?.id ?? createdTask?.data?.id;
-      if (createdId && selectedObjectiveId && !finalParentTaskId) {
-        await departmentTargetsService.linkTask(selectedObjectiveId, createdId).catch(() => {});
+      if (createdId && targetObjectiveIdForLink && !finalParentTaskId) {
+        await departmentTargetsService.linkTask(targetObjectiveIdForLink, createdId).catch(() => {});
       }
 
       if (autoAssignedName) {
@@ -1327,6 +1374,8 @@ export function QuickAddTaskInput({
       setSelectedDeptId(null);
       setSelectedObjectiveId(null);
       setSelectedObjectiveCode('');
+      setSelectedCeoPriority('');
+      setDeptItemKind('auto');
       setNextAutoCode('');
       setIsIssue(false);
       setDeadline(today());
@@ -1336,6 +1385,7 @@ export function QuickAddTaskInput({
       onTaskCreated?.();
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
       }
     } catch (err) {
       console.error('Failed to create task:', err);
@@ -1483,6 +1533,16 @@ export function QuickAddTaskInput({
               </button>
               <button
                 type="button"
+                onClick={() => setDeptItemKind(prev => (prev === 'objective' || (prev === 'auto' && !selectedObjectiveId)) ? 'task' : 'objective')}
+                className="px-1.5 py-0.5 rounded-md bg-indigo-600/20 hover:bg-indigo-600/30 text-[10px] font-bold cursor-pointer"
+                title="Switch between creating an Objective / Sub-objective vs Task"
+              >
+                {(deptItemKind === 'objective' || (deptItemKind === 'auto' && !selectedObjectiveId))
+                  ? (selectedObjectiveId ? 'Sub-obj' : 'Objective')
+                  : 'Task'}
+              </button>
+              <button
+                type="button"
                 onClick={clearSelectedDepartment}
                 className="hover:text-accent-red ml-0.5 cursor-pointer text-indigo-500/70 hover:text-red-500"
                 title="Remove department link"
@@ -1623,6 +1683,33 @@ export function QuickAddTaskInput({
               <UserCheck size={12} className={activeTrigger === 'assignee' ? "text-white stroke-[2.5]" : "text-emerald-500 stroke-[2.5]"} />
               <span><span className="hidden sm:inline">Assigned: </span><span className="underline decoration-dotted">Myself (@)</span></span>
             </button>
+          )}
+
+          {/* CEO-only Priority (P1 / P2 / P3) Selector */}
+          {canPrio && (
+            <div className="inline-flex items-center gap-0.5 rounded-xl border border-border-subtle bg-surface-card p-0.5 shrink-0" title="Set CEO Priority (CEO only)">
+              {(['P1', 'P2', 'P3'] as const).map(p => {
+                const active = selectedCeoPriority === p;
+                const activeCls = p === 'P1'
+                  ? 'bg-accent-red text-white'
+                  : p === 'P2'
+                    ? 'bg-amber-500 text-white'
+                    : 'bg-accent-blue text-white';
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setSelectedCeoPriority(active ? '' : p)}
+                    className={cn(
+                      'px-2 py-0.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors',
+                      active ? activeCls : 'text-text-secondary hover:text-text-primary'
+                    )}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
           )}
 
           {/* Issue Mode Toggle Chip / Button */}

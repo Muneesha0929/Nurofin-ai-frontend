@@ -35,6 +35,9 @@ interface CeoTeamPulseProps {
   onOpenTaskPanel: (t: WCTask) => void;
   onAssignToTeammate: (user: TeammateUser) => void;
   onRefresh?: () => void;
+  hodDepartmentNames?: string[];
+  hodMemberIds?: string[];
+  hodDeptIds?: number[];
 }
 
 const isDoneStatus = (status?: string) =>
@@ -83,8 +86,12 @@ export function CeoTeamPulse({
   onOpenTaskPanel,
   onAssignToTeammate,
   onRefresh,
+  hodDepartmentNames,
+  hodMemberIds,
+  hodDeptIds,
 }: CeoTeamPulseProps) {
   const { searchQuery } = useStore();
+  const [localVerifications, setLocalVerifications] = useState<Record<number, 'verified' | 'rejected'>>({});
   const now = today();
   const yesterday = useMemo(() => {
     const d = new Date();
@@ -128,7 +135,13 @@ export function CeoTeamPulse({
   const currentMins = currentTime.getHours() * 60 + currentTime.getMinutes();
 
   const effectiveSearch = (search || searchQuery || '').trim().toLowerCase();
-  const departments = Array.from(new Set(teammates.map(u => u.department).filter(Boolean))) as string[];
+  const isHodScoped = Boolean((hodDepartmentNames && hodDepartmentNames.length > 0) || (hodMemberIds && hodMemberIds.length > 0));
+  const departments = Array.from(new Set(
+    teammates
+      .filter(u => !isHodScoped || (hodMemberIds?.includes(String(u.id))) || (u.department && hodDepartmentNames?.includes(u.department)))
+      .map(u => u.department)
+      .filter((d): d is string => Boolean(d))
+  ));
 
   const resolvePriorityLabel = (t: WCTask): string | null => {
     const direct = (t as any).ceo_priority;
@@ -175,14 +188,28 @@ export function CeoTeamPulse({
 
   const candidateTasksForDateOrPriority = useMemo(() => {
     return tasks.filter(t => {
+      if (isHodScoped && hodDeptIds && hodDeptIds.length > 0) {
+        const linkDeptId = taskLinksMap[String(t.id)]?.department?.id;
+        const assigneeInDept = hodMemberIds?.includes(String(t.assigned_to_id || ''));
+        if (linkDeptId != null) {
+          if (!hodDeptIds.includes(Number(linkDeptId))) return false;
+        } else if (!assigneeInDept) {
+          return false;
+        }
+      }
       if (!matchesProject(t) || !matchesPriorityFilter(t)) return false;
       if (isPriorityScoped) return true;
       return isDoneStatus(t.status) ? isCompletedOnDate(t, selectedDate) : isOpenOnDate(t, selectedDate);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tasks, selectedDate, selectedProjectId, priorityFilter, priorityTaskRanks]);
+  }, [tasks, selectedDate, selectedProjectId, priorityFilter, priorityTaskRanks, isHodScoped, hodDeptIds, hodMemberIds, taskLinksMap]);
 
   const filteredTeammates = teammates.filter(u => {
+    if (isHodScoped) {
+      const inMembers = Boolean(hodMemberIds?.includes(String(u.id)));
+      const inDeptName = Boolean(u.department && hodDepartmentNames?.includes(u.department));
+      if (!inMembers && !inDeptName) return false;
+    }
     if (selectedEmpId !== 'all' && String(u.id) !== selectedEmpId) return false;
     if (selectedDept !== 'all' && u.department !== selectedDept) return false;
     const userTasks = candidateTasksForDateOrPriority.filter(t => String(t.assigned_to_id) === String(u.id));
@@ -696,11 +723,15 @@ export function CeoTeamPulse({
                       const link = taskLinksMap[String(t.id)];
                       const cleanTitle = stripTaskCodePrefix(t.title, link?.full_code);
                       const projName = t.project_name || (t.project_id ? projects.find(p => Number(p.id) === Number(t.project_id))?.name : null);
+                      const verStatus = localVerifications[t.id] ?? (t as any).verification_status;
+                      if (verStatus === 'rejected') return null;
                       return (
-                        <button
+                        <div
                           key={t.id}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => onOpenTaskPanel(t)}
+                          onKeyDown={e => { if (e.key === 'Enter' && e.target === e.currentTarget) onOpenTaskPanel(t); }}
                           className="w-full flex items-start justify-between gap-2 p-2 rounded-xl bg-emerald-500/5 border border-emerald-500/25 hover:border-emerald-500/50 text-left cursor-pointer"
                         >
                           <span className="flex items-start gap-2 min-w-0 flex-1">
@@ -708,10 +739,42 @@ export function CeoTeamPulse({
                             <span className="min-w-0 flex-1">
                               <span className="flex items-center gap-1.5 flex-wrap">
                                 {pLabel && <PriorityBadge p={pLabel} />}
-                                <span className="text-xs font-semibold text-text-primary line-through break-words">{cleanTitle}</span>
-                                <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9.5px] font-bold">
-                                  Already Completed
+                                <span className={cn("text-xs font-semibold break-words", verStatus === 'verified' ? "line-through text-emerald-600 dark:text-emerald-400" : "text-text-primary")}>{cleanTitle}</span>
+                                <span className={cn("px-1.5 py-0.5 rounded text-[9.5px] font-bold", verStatus === 'verified' ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/15 text-amber-700 dark:text-amber-400")}>
+                                  {verStatus === 'verified' ? 'Verified' : 'Completed'}
                                 </span>
+                                {verStatus !== 'verified' && (
+                                  <span className="inline-flex items-center gap-1 ml-1" onClick={e => e.stopPropagation()}>
+                                    <button
+                                      type="button"
+                                      onClick={async e => {
+                                        e.stopPropagation();
+                                        setLocalVerifications(prev => ({ ...prev, [t.id]: 'verified' }));
+                                        await workcenterService.updateTask(t.id, { verification_status: 'verified' } as any).catch(() => {});
+                                        onRefresh?.();
+                                        window.dispatchEvent(new Event('cos:changed'));
+                                        window.dispatchEvent(new Event('task:created'));
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9.5px] font-bold hover:bg-emerald-700 cursor-pointer"
+                                    >
+                                      Verify
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async e => {
+                                        e.stopPropagation();
+                                        setLocalVerifications(prev => ({ ...prev, [t.id]: 'rejected' }));
+                                        await workcenterService.updateTask(t.id, { status: 'in_progress', verification_status: 'rejected' } as any).catch(() => {});
+                                        onRefresh?.();
+                                        window.dispatchEvent(new Event('cos:changed'));
+                                        window.dispatchEvent(new Event('task:created'));
+                                      }}
+                                      className="px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-600 text-[9.5px] font-bold hover:bg-rose-500/25 cursor-pointer"
+                                    >
+                                      Redo
+                                    </button>
+                                  </span>
+                                )}
                               </span>
                               {(projName || link?.full_code) && (
                                 <span className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
@@ -732,7 +795,7 @@ export function CeoTeamPulse({
                           <span className="font-mono text-[10px] font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
                             {t.scheduled_start_time ? `${t.scheduled_start_time}–${t.scheduled_end_time || ''}` : `Done ${formatISTDate(completionDayOf(t))}`}
                           </span>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
