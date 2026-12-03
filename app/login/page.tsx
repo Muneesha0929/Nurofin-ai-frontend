@@ -120,7 +120,7 @@ export default function LoginPage() {
                 </label>
                 <Input
                   type="email"
-                  placeholder="vincent@nurofin.com"
+                  placeholder="user@example.com"
                   {...register('email')}
                   className={cn(
                     "bg-white/5 border-white/10 text-white placeholder-slate-500 focus-visible:ring-accent-blue focus-visible:border-accent-blue/50 h-11 text-sm",
