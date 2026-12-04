@@ -151,7 +151,7 @@ export function ProductSheet({ rw, product, apply, onClose, onCreated }: { rw: R
   const [amount, setAmount] = useState(moneyText(product?.tracking === 'fixed' ? product.amount : null));
   const [from, setFrom] = useState(product?.start || cur);
   const [to, setTo] = useState(product?.end || '');
-  const [delay, setDelay] = useState(String(product?.pay_delay ?? 1));
+  const [delay, setDelay] = useState(String(product?.pay_delay ?? 0));
   const save = async () => {
     need(!!name.trim(), 'Give it a name.');
     need(!to || to >= from, 'The end month is before the start month.');

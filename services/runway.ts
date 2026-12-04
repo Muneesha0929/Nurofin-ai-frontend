@@ -20,7 +20,8 @@ export interface Product {
   start: string; end: string | null;
   pay_delay: number;          // months between a month's bill and the money arriving
   clients: Client[];          // billed products: each client's minimum monthly bill
-  received?: Record<string, number>;   // what actually came in, by month (typed in the Sheet)
+  received?: Record<string, number>;   // what clients paid against that month's amount due (typed in the Sheet)
+  tds?: Record<string, number>;        // TDS clients kept back from that month's amount due
   figures: Figure[];
   months: Record<string, { revenue: number; cost: number }>;
 }
@@ -54,8 +55,9 @@ export interface ProductSummary {
   history_months?: number; trend?: boolean;
   /** Per month (billing month): the line's value and where it comes from. */
   grid: Record<string, { v: number; cost: number; how: CellHow }>;
-  /** money reaching the bank: expected (the bill pay_delay back), what was typed as received, and what is still owed after */
-  cash?: Record<string, { expected: number; received: number | null; cash: number; owed_after: number }>;
+  /** per month: amount due, what was typed as received, TDS kept back, still to come (due - received - TDS,
+   *  null when nothing typed) and the cash counted that month (past months' unpaid amounts land in the current month) */
+  cash?: Record<string, { expected: number; received: number | null; tds: number | null; pending: number | null; cash: number }>;
   owed_now?: number;
 }
 /** typed = entered by hand; rule = follows the line's "every month" amount or repeats the last figure;

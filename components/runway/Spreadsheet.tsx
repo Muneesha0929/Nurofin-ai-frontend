@@ -79,7 +79,7 @@ interface Row {
 }
 const editable = (r?: Row) => !!r && r.kind === 'line' && !!r.ref;
 
-const PRODUCT_SUB: Record<string, string> = { billed: 'billed monthly, clients’ minimums', figures: 'changes month to month', fixed: 'same every month', once: 'only months typed in' };
+const PRODUCT_SUB: Record<string, string> = { billed: 'to come in this month, with GST', figures: 'changes month to month', fixed: 'same every month', once: 'only months typed in' };
 const EXPENSE_SUB: Record<string, string> = { monthly: 'same every month', varies: 'repeats the last figure', once: 'one-off' };
 
 function buildRows(rw: Runway, months: string[]): Row[] {
@@ -95,24 +95,29 @@ function buildRows(rw: Runway, months: string[]): Row[] {
       values: Object.fromEntries(Object.entries(ps?.grid || {}).map(([m, c]) => [m, { v: c.v, how: c.how }])) };
   });
   rows.push(...inc);
-  // under each income line: what actually came in, and what is still owed (or was paid ahead)
+  // under each income line, read straight down one month: due → received → TDS kept → still to come
   for (const r of inc) {
-    const ps = s.products.find(x => x.id === r.product!.id);
+    const p = r.product!, ps = s.products.find(x => x.id === p.id);
     if (!ps?.cash) continue;
-    rows.splice(rows.indexOf(r) + 1, 0,
-      { key: `r${r.product!.id}`, kind: 'line', label: 'Received', sub: 'what came in; blank = as expected', ref: `r:${r.product!.id}`, product: r.product,
-        values: Object.fromEntries(Object.entries(ps.cash).map(([m, c]) => [m, { v: c.received ?? c.cash, how: (c.received != null ? 'typed' : m < s.current_month ? 'rule' : 'forecast') as CellHow }])) });
-    const owed = Object.entries(ps.cash).filter(([, c]) => Math.abs(c.owed_after) >= 1);
-    if (owed.length) rows.splice(rows.indexOf(r) + 2, 0,
-      { key: `o${r.product!.id}`, kind: 'calc', label: 'Still owed', sub: 'minus = paid ahead',
-        values: Object.fromEntries(Object.entries(ps.cash).map(([m, c]) => [m, { v: c.owed_after, how: 'total' as const }])) });
+    const cash = Object.entries(ps.cash);
+    const under: Row[] = [
+      { key: `r${p.id}`, kind: 'line', label: 'Received', sub: 'came into the bank; blank = paid in full', ref: `r:${p.id}`, product: p,
+        values: Object.fromEntries(cash.map(([m, c]) => [m, c.received != null
+          ? { v: c.received, how: 'typed' as CellHow }
+          : { v: Math.max(c.expected - (c.tds || 0), 0), how: (m < s.current_month ? 'rule' : 'forecast') as CellHow }])) },
+    ];
+    if (p.tracking === 'billed' || Object.keys(p.tds || {}).length)
+      under.push({ key: `t${p.id}`, kind: 'line', label: 'TDS cut by client', sub: 'we get it back at tax time', ref: `t:${p.id}`, product: p,
+        values: Object.fromEntries(Object.entries(p.tds || {}).map(([m, v]) => [m, { v, how: 'typed' as CellHow }])) });
+    if (cash.some(([, c]) => c.pending != null && Math.abs(c.pending) >= 1))
+      under.push({ key: `o${p.id}`, kind: 'calc', label: 'Yet to come in', sub: 'due − received − TDS', product: p,
+        values: Object.fromEntries(cash.filter(([, c]) => c.pending != null).map(([m, c]) => [m, { v: Math.round(c.pending!), how: 'total' as const }])) });
+    rows.splice(rows.indexOf(r) + 1, 0, ...under);
   }
   rows.push({ key: 'add-inc', kind: 'add', label: 'Add an income line', sub: 'e.g. onboarding fees, set-up fees', addKind: 'income', values: {} });
-  rows.push({ key: 't-inc', kind: 'total', label: 'Total billed', values: sum(inc), strong: true });   // inc = bill lines only
-  if (data.products.some(p => p.pay_delay)) {
-    rows.push({ key: 'c-recv', kind: 'calc', label: 'Money received that month', sub: 'bills paid the month after arrive then',
-      values: Object.fromEntries(months.map(m => [m, { v: g.income_total[m] || 0, how: 'total' as const }])) });
-  }
+  rows.push({ key: 't-inc', kind: 'total', label: 'Total to come in', values: sum(inc), strong: true });   // inc = the income lines only
+  rows.push({ key: 'c-recv', kind: 'calc', label: 'Money in the bank that month', sub: 'unpaid amounts are expected this month',
+    values: Object.fromEntries(months.map(m => [m, { v: g.income_total[m] || 0, how: 'total' as const }])) });
 
   rows.push({ key: 'h-exp', kind: 'section', label: 'Money going out', values: {} });
   const allExp: Row[] = [];
@@ -206,6 +211,7 @@ export function Spreadsheet({ rw, apply, go }: { rw: Runway; apply: (r: Runway) 
     const [k, id] = ref.split(':');
     if (k === 'e') return rw.data.expenses.find(e => e.id === +id)?.months[m] ?? null;
     if (k === 'r') return rw.data.products.find(p => p.id === +id)?.received?.[m] ?? null;
+    if (k === 't') return rw.data.products.find(p => p.id === +id)?.tds?.[m] ?? null;
     return rw.data.products.find(p => p.id === +id)?.months[m]?.revenue ?? null;
   }, [rw]);
 
@@ -546,7 +552,7 @@ export function Spreadsheet({ rw, apply, go }: { rw: Runway; apply: (r: Runway) 
                           <div className={cn('truncate', row.strong || row.kind === 'cat' ? 'font-semibold text-[#0E1726]' : 'text-[#0E1726]', row.kind === 'calc' && 'text-[#526070]')} title={row.label}>{row.label}</div>
                           {row.sub && <div className="text-[11px] text-[#8A94A3] truncate" title={row.sub}>{row.sub}</div>}
                         </div>
-                        {isLine && row.ref !== 'cap' && !row.ref?.startsWith('r:') && (
+                        {isLine && row.ref !== 'cap' && !row.ref?.startsWith('r:') && !row.ref?.startsWith('t:') && (
                           <button type="button" aria-label={`Options for ${row.label}`} onClick={e => { const b = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ row, x: b.left, y: b.bottom + 4 }); }}
                             className="p-1 rounded text-[#8A94A3] hover:text-[#0E1726] hover:bg-[#F0F2F5] opacity-60 group-hover:opacity-100"><MoreHorizontal className="w-4 h-4" /></button>
                         )}
