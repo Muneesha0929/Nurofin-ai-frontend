@@ -98,6 +98,7 @@ export const issuesService = {
     reported_by_id?: number;
     mine?: boolean;
     search?: string;
+    include_resolved?: boolean;
   }): Promise<{ issues: Issue[]; total: number }> => {
     const qs = new URLSearchParams();
     if (params) {

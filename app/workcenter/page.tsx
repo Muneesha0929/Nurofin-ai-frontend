@@ -360,21 +360,26 @@ export default function TaskCenterPage() {
         if (!matchHash) return false;
       }
       if (textQuery) {
-        const hay = [
-          t.title,
-          t.description,
-          t.assigned_to_name,
-          t.assigned_by_name,
-          t.project_name,
-          t.deadline,
-          t.scheduled_date,
-          link?.department?.name,
-          link?.department?.short_code,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        if (!hay.includes(textQuery)) return false;
+        const matchesTextNode = (node: any): boolean => {
+          const nLink = taskLinksMap[String(node.id)];
+          const hay = [
+            node.title,
+            node.description,
+            node.assigned_to_name,
+            node.assigned_by_name,
+            node.project_name,
+            node.deadline,
+            node.scheduled_date,
+            nLink?.department?.name,
+            nLink?.department?.short_code,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
+          if (hay.includes(textQuery)) return true;
+          return Array.isArray(node.subtasks) && node.subtasks.some((st: any) => matchesTextNode(st));
+        };
+        if (!matchesTextNode(t)) return false;
       }
       return true;
     });
@@ -457,7 +462,7 @@ export default function TaskCenterPage() {
           search: serverSearch || undefined,
           status: statusFilter || undefined,
           priority: priorityFilter || undefined,
-          page_size: 200
+          page_size: 500
         }),
         workcenterService.getSummary(selectedQuarterId ?? undefined).catch(() => null),
         workcenterService.getInsights(selectedQuarterId ?? undefined).catch(() => null),
@@ -2045,6 +2050,24 @@ export default function TaskCenterPage() {
                                             {st.description && (
                                               <p className="text-[11px] text-text-secondary">{st.description}</p>
                                             )}
+                                            {Array.isArray(st.subtasks) && st.subtasks.length > 0 && (
+                                              <div className="mt-1.5 pl-3 border-l-2 border-purple-500/30 space-y-1">
+                                                {st.subtasks.map((sub: any) => (
+                                                  <div key={sub.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleSelectTask(sub)}
+                                                      className="font-semibold text-text-primary hover:text-accent-blue text-left truncate cursor-pointer"
+                                                    >
+                                                      ↳ {sub.title}
+                                                    </button>
+                                                    <span className="text-[10px] text-text-secondary shrink-0">
+                                                      {sub.assigned_to_name || 'Unassigned'} · {sub.status}
+                                                    </span>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            )}
                                           </div>
                                           <div className="text-[10.5px] text-text-secondary shrink-0 flex items-center gap-1.5">
                                             <span>{st.assigned_to_name || 'Unassigned'}</span>
@@ -3192,6 +3215,50 @@ function RecursiveWorkcenterSubtaskList({
   );
 }
 
+function getTaskTimingMetrics(task: WCTask) {
+  const isDone = task.status === 'completed' || task.status === 'done';
+  const dlStr = task.deadline ? String(task.deadline).slice(0, 10) : null;
+  const doneStr = task.actual_completion_date
+    ? String(task.actual_completion_date).slice(0, 10)
+    : (isDone && task.updated_at ? String(task.updated_at).slice(0, 10) : null);
+
+  let overdueDays: number | null = null;
+  let isCompletedLate = false;
+  if (dlStr) {
+    const dlTime = new Date(dlStr + 'T00:00:00').getTime();
+    const refStr = isDone ? doneStr : new Date().toISOString().slice(0, 10);
+    if (refStr) {
+      const refTime = new Date(refStr + 'T00:00:00').getTime();
+      if (!isNaN(dlTime) && !isNaN(refTime) && refTime > dlTime) {
+        overdueDays = Math.round((refTime - dlTime) / 86400000);
+        isCompletedLate = isDone;
+      }
+    }
+  }
+
+  const startRef = task.start_date
+    ? String(task.start_date).slice(0, 10)
+    : (task.created_at ? String(task.created_at).slice(0, 10) : null);
+  const endRef = isDone ? doneStr : dlStr;
+  let spanLabel: string | null = null;
+  if (startRef && endRef) {
+    const sTime = new Date(startRef + 'T00:00:00').getTime();
+    const eTime = new Date(endRef + 'T00:00:00').getTime();
+    if (!isNaN(sTime) && !isNaN(eTime) && eTime >= sTime) {
+      const days = Math.max(1, Math.round((eTime - sTime) / 86400000) + 1);
+      spanLabel = isDone ? `Took ${days}d` : `${days}d span`;
+    }
+  }
+
+  const slotLabel = task.scheduled_start_time
+    ? `${String(task.scheduled_start_time).slice(0, 5)}${task.scheduled_end_time ? `–${String(task.scheduled_end_time).slice(0, 5)}` : ''}`
+    : null;
+
+  const extendedLabel = task.extended_time ? `+${task.extended_time}h ext` : null;
+
+  return { overdueDays, isCompletedLate, spanLabel, slotLabel, extendedLabel };
+}
+
 function GroupedTaskFeed({
   tasks,
   onSelectTask,
@@ -3268,9 +3335,16 @@ function GroupedTaskFeed({
     onSelectTask(task);
   };
 
+  const hasTodaySubtask = (t: any): boolean => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return Array.isArray(t?.subtasks) && t.subtasks.some((st: any) => String(st.created_at || '').slice(0, 10) === todayStr || hasTodaySubtask(st));
+  };
+
   const toggleExpandTask = (taskId: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    setExpandedTasks(prev => ({ ...prev, [taskId]: !prev[taskId] }));
+    const tObj = tasks.find(x => Number(x.id) === Number(taskId));
+    const current = expandedTasks[taskId] ?? hasTodaySubtask(tObj);
+    setExpandedTasks(prev => ({ ...prev, [taskId]: !current }));
   };
 
   const [inlineAddSubtaskForId, setInlineAddSubtaskForId] = useState<number | null>(null);
@@ -3354,7 +3428,7 @@ function GroupedTaskFeed({
                   const today = new Date().toISOString().split('T')[0];
                   const isOverdue = task.deadline && task.deadline < today && task.status !== 'completed';
                   const hasSubtasks = task.subtasks && task.subtasks.length > 0;
-                  const isTaskExpanded = !!expandedTasks[task.id];
+                  const isTaskExpanded = expandedTasks[task.id] ?? hasTodaySubtask(task);
                   const completedSubtasks = task.subtasks ? task.subtasks.filter(s => s.status === 'completed').length : 0;
                   const totalSubtasks = task.subtasks ? task.subtasks.length : 0;
 
@@ -3464,6 +3538,28 @@ function GroupedTaskFeed({
                                 {task.project_name}
                               </span>
                             )}
+                            {(() => {
+                              const tm = getTaskTimingMetrics(task);
+                              return (
+                                <>
+                                  {tm.slotLabel && (
+                                    <span className="inline-flex items-center gap-1 text-[9px] font-mono font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-500/10 border border-indigo-500/20 px-1.5 py-0.5 rounded-full">
+                                      <Clock className="w-2.5 h-2.5" /> {tm.slotLabel}
+                                    </span>
+                                  )}
+                                  {tm.spanLabel && (
+                                    <span className="inline-flex items-center gap-1 text-[9px] font-bold text-text-secondary bg-background-secondary border border-border-subtle px-1.5 py-0.5 rounded-full">
+                                      {tm.spanLabel}
+                                    </span>
+                                  )}
+                                  {tm.extendedLabel && (
+                                    <span className="inline-flex items-center gap-1 text-[9px] font-bold text-rose-600 dark:text-rose-400 bg-rose-500/10 border border-rose-500/20 px-1.5 py-0.5 rounded-full">
+                                      {tm.extendedLabel}
+                                    </span>
+                                  )}
+                                </>
+                              );
+                            })()}
                           </div>
                         </div>
 
@@ -3482,21 +3578,24 @@ function GroupedTaskFeed({
                           <CompletionDateCell task={task} onSaved={onRefresh} />
                         </div>
 
-                        {/* 4. Overdue Days */}
+                        {/* 4. Overdue Days (open overdue OR completed late) */}
                         <div className="w-16 min-[1366px]:w-[72px] 2xl:w-20 flex-shrink-0 text-[10px] font-bold">
                           {(() => {
-                            if (task.status === 'completed' || task.status === 'done' || !task.deadline) return <span className="text-text-muted">—</span>;
-                            const today = new Date();
-                            today.setHours(0, 0, 0, 0);
-                            const [yr, mo, dy] = task.deadline.split('-').map(Number);
-                            const dlDate = new Date(yr, mo - 1, dy);
-                            dlDate.setHours(0, 0, 0, 0);
-                            if (today > dlDate) {
-                              const diffTime = Math.abs(today.getTime() - dlDate.getTime());
-                              const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-                              return <span className="text-accent-red bg-accent-red/5 border border-accent-red/10 px-2 py-0.5 rounded-full">{diffDays} {diffDays === 1 ? 'day' : 'days'}</span>;
-                            }
-                            return <span className="text-text-muted">—</span>;
+                            const { overdueDays, isCompletedLate } = getTaskTimingMetrics(task);
+                            if (!overdueDays) return <span className="text-text-muted">—</span>;
+                            return (
+                              <span
+                                className={cn(
+                                  "px-2 py-0.5 rounded-full border",
+                                  isCompletedLate
+                                    ? "text-amber-700 dark:text-amber-300 bg-amber-500/10 border-amber-500/20"
+                                    : "text-accent-red bg-accent-red/5 border-accent-red/10"
+                                )}
+                                title={isCompletedLate ? `Completed ${overdueDays} day(s) after deadline` : `Overdue by ${overdueDays} day(s)`}
+                              >
+                                {overdueDays}{isCompletedLate ? 'd late' : ` ${overdueDays === 1 ? 'day' : 'days'}`}
+                              </span>
+                            );
                           })()}
                         </div>
 
@@ -3915,6 +4014,22 @@ function TaskTableView({
               <TableCell className="font-bold text-xs min-w-[200px]">
                 <div>{stripTaskCodePrefix(task.title, code)}</div>
                 {task.description && <div className="text-[10.5px] font-normal text-text-secondary line-clamp-1 mt-0.5">{task.description}</div>}
+                {(() => {
+                  const tm = getTaskTimingMetrics(task);
+                  if (!tm.overdueDays && !tm.spanLabel && !tm.slotLabel && !tm.extendedLabel) return null;
+                  return (
+                    <div className="flex flex-wrap gap-1 mt-1 text-[9.5px] font-bold">
+                      {tm.overdueDays ? (
+                        <span className={cn("px-1.5 py-0.2 rounded", tm.isCompletedLate ? "bg-amber-500/15 text-amber-700 dark:text-amber-300" : "bg-accent-red/10 text-accent-red")}>
+                          {tm.overdueDays}d {tm.isCompletedLate ? 'late' : 'overdue'}
+                        </span>
+                      ) : null}
+                      {tm.spanLabel && <span className="px-1.5 py-0.2 rounded bg-background-secondary text-text-secondary border border-border-subtle">{tm.spanLabel}</span>}
+                      {tm.slotLabel && <span className="px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 font-mono">{tm.slotLabel}</span>}
+                      {tm.extendedLabel && <span className="px-1.5 py-0.2 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400">{tm.extendedLabel}</span>}
+                    </div>
+                  );
+                })()}
               </TableCell>
               <TableCell>
                 {task.assigned_to_name ? (
@@ -4635,6 +4750,38 @@ function TaskDetailDialog({
                 <span className="text-[10px] text-text-secondary font-bold uppercase tracking-wider block mb-1">Est. Hours</span>
                 <span className="text-[11px] font-semibold">{task.estimated_hours ?? '—'} hrs</span>
               </div>
+              {(() => {
+                const tm = getTaskTimingMetrics(task);
+                return (
+                  <>
+                    <div>
+                      <span className="text-[10px] text-text-secondary font-bold uppercase tracking-wider block mb-1">Start → End Duration</span>
+                      <span className="text-[11px] font-semibold">
+                        {task.start_date || '—'} → {task.actual_completion_date || task.deadline || '—'}
+                        {tm.spanLabel ? ` (${tm.spanLabel})` : ''}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-text-secondary font-bold uppercase tracking-wider block mb-1">Scheduled / Worked Slot</span>
+                      <span className="text-[11px] font-mono font-semibold text-accent-blue">
+                        {tm.slotLabel || 'Unscheduled'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-text-secondary font-bold uppercase tracking-wider block mb-1">Overdue Days</span>
+                      <span className={cn("text-[11px] font-bold", tm.overdueDays ? (tm.isCompletedLate ? "text-amber-600" : "text-accent-red") : "text-text-muted")}>
+                        {tm.overdueDays ? `${tm.overdueDays} day(s)${tm.isCompletedLate ? ' (completed late)' : ''}` : 'On track'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-text-secondary font-bold uppercase tracking-wider block mb-1">Extended Time</span>
+                      <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                        {tm.extendedLabel || 'None'}
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             {((task.subtasks && task.subtasks.length > 0) || !task.parent_id || true) && (

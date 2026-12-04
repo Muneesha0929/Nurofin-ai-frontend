@@ -38,6 +38,7 @@ import {
 import { meetingsService } from '@/services/meetings';
 import { plannerService, PlannerUser, ScheduleEvent } from '@/services/planner';
 import { tasksService } from '@/services/tasks';
+import { workcenterService, TaskComment } from '@/services/workcenter';
 import { projectsService } from '@/services/projects';
 import { issuesService } from '@/services/issues';
 import { departmentTargetsService, TaskLinkInfo } from '@/services/departmentTargets';
@@ -45,6 +46,12 @@ import { prioritiesService } from '@/services/timeline';
 import { CodeChip } from '@/components/timeline/CodeChip';
 import { PriorityBadge } from '@/components/timeline/PriorityChip';
 import { formatPushedRange, stripTaskCodePrefix } from '@/components/targets/ui';
+import {
+  TimelineScheduleGrid,
+  TimelineTaskItem,
+  TimelineMeetingItem,
+  TimelineColumn,
+} from '@/components/calendar/TimelineScheduleGrid';
 import { useStore } from '@/store';
 import { Task } from '@/types';
 import { CompleteTaskModal } from '@/components/CompleteTaskModal';
@@ -91,6 +98,23 @@ export default function PlannerPage() {
   const [showCompletedTasks, setShowCompletedTasks] = useState(false);
   const [taskDetailsOpen, setTaskDetailsOpen] = useState(false);
   const [selectedTaskDetails, setSelectedTaskDetails] = useState<any>(null);
+  const [taskDetailsComments, setTaskDetailsComments] = useState<TaskComment[]>([]);
+  const [loadingTaskComments, setLoadingTaskComments] = useState(false);
+
+  useEffect(() => {
+    const tid = selectedTaskDetails?.id ? Number(selectedTaskDetails.id) : 0;
+    if (!taskDetailsOpen || !tid || tid <= 0) {
+      setTaskDetailsComments([]);
+      return;
+    }
+    let alive = true;
+    setLoadingTaskComments(true);
+    workcenterService.getComments(tid)
+      .then(list => { if (alive) setTaskDetailsComments(Array.isArray(list) ? list : []); })
+      .catch(() => { if (alive) setTaskDetailsComments([]); })
+      .finally(() => { if (alive) setLoadingTaskComments(false); });
+    return () => { alive = false; };
+  }, [taskDetailsOpen, selectedTaskDetails?.id]);
   const [newEventType, setNewEventType] = useState('meeting');
   const [newEventOpen, setNewEventOpen] = useState(false);
   const [newEventRecurrence, setNewEventRecurrence] = useState<'none' | 'daily' | 'weekdays' | 'weekly' | 'custom'>('none');
@@ -1074,7 +1098,7 @@ export default function PlannerPage() {
   const todayStr = formatDateStr(new Date());
   const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
   const weekDayNums = [1, 2, 3, 4, 5, 6, 0];
-  const dailyHours = Array.from({ length: 13 }, (_, i) => i + 9);
+  const dailyHours = Array.from({ length: 15 }, (_, i) => i + 9);
   
   const timeOptions = Array.from({ length: 48 }, (_, i) => {
     const hour = Math.floor(i / 2);
@@ -2688,203 +2712,144 @@ export default function PlannerPage() {
               </div>
             </TabsContent>
 
-            {/* Weekly View */}
+            {/* Weekly View — Unified 9 AM -> 12 AM Drag & Drop Time Grid */}
             <TabsContent value="week" className="mt-0">
-              <div className="bg-surface-card border border-border-subtle rounded-xl p-6 shadow-md space-y-6">
-                <h3 className="text-sm font-bold border-b border-border-subtle pb-4 flex items-center gap-2">
-                  <CalendarDays className="w-4 h-4 text-accent-blue" /> Weekly Planner
+              <div className="bg-surface-card border border-border-subtle rounded-xl p-4 sm:p-6 shadow-md space-y-4">
+                <h3 className="text-sm font-bold border-b border-border-subtle pb-3 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <CalendarDays className="w-4 h-4 text-accent-blue" /> Weekly Planner (9:00 AM – 12:00 AM)
+                  </span>
+                  <span className="text-[11px] font-normal text-text-secondary">
+                    Drag tasks across days or hours · Click any task for updates
+                  </span>
                 </h3>
-                <motion.div 
-                  className="grid grid-cols-1 lg:grid-cols-7 gap-3"
-                  variants={containerVariants}
-                  initial="hidden"
-                  animate="show"
-                >
-                {weekDays.map((dayName, idx) => {
-                  const dayNum = weekDayNums[idx];
-                  const dayDate = new Date(selectedDate);
-                  const currentDay = dayDate.getDay();
-                  const diff = getDiffFromMonday(currentDay, dayNum);
-                  dayDate.setDate(dayDate.getDate() + diff);
-                  const dayStr = formatDateStr(dayDate);
+                {(() => {
+                  const weekCols: TimelineColumn[] = [];
+                  const scheduledWeekTasks: TimelineTaskItem[] = [];
+                  const unscheduledWeekTasks: TimelineTaskItem[] = [];
+                  const weekMeetings: TimelineMeetingItem[] = [];
+                  const seenTaskIds = new Set<string>();
 
-                  const dayEvents = getEventsForDate(dayStr);
-                  const isToday = dayStr === todayStr;
-                  const dayTaskEvents = dayEvents.filter(ev => ev.source === 'nurofin_task');
-                  const dayDoneCount = dayTaskEvents.filter(ev => ev.status === 'completed' || ev.status === 'done').length;
-                  const dayLeftCount = dayTaskEvents.length - dayDoneCount;
+                  weekDays.forEach((dayName, idx) => {
+                    const dayNum = weekDayNums[idx];
+                    const dayDate = new Date(selectedDate);
+                    const currentDay = dayDate.getDay();
+                    const diff = getDiffFromMonday(currentDay, dayNum);
+                    dayDate.setDate(dayDate.getDate() + diff);
+                    const dayStr = formatDateStr(dayDate);
+                    const dayEvents = getEventsForDate(dayStr);
+                    const dayTasks = dayEvents.filter(ev => ev.source === 'nurofin_task');
+                    const doneCnt = dayTasks.filter(ev => ev.status === 'completed' || ev.status === 'done').length;
+
+                    weekCols.push({
+                      key: `week-${dayStr}`,
+                      label: `${dayName.slice(0, 3)} ${dayDate.getDate()}`,
+                      subLabel: dayTasks.length ? `${doneCnt}/${dayTasks.length} done` : undefined,
+                      isToday: dayStr === todayStr,
+                      dateStr: dayStr,
+                    });
+
+                    for (const ev of dayEvents) {
+                      if (ev.source === 'nurofin_task') {
+                        const tid = Number(ev.id);
+                        if (!tid || seenTaskIds.has(`${tid}-${dayStr}`)) continue;
+                        seenTaskIds.add(`${tid}-${dayStr}`);
+                        const item: TimelineTaskItem = {
+                          id: tid,
+                          title: ev.title,
+                          cleanTitle: ev.cleanTitle || ev.title,
+                          status: ev.status,
+                          ceo_warned: Boolean(ev.ceo_warned),
+                          verification_status: ev.verification_status,
+                          priorityLabel: ev.ceoPriority || null,
+                          code: ev.objectiveCode || null,
+                          projectName: ev.projectName || null,
+                          assigneeId: ev.assigned_to ? Number(ev.assigned_to) : null,
+                          assigneeName: ev.assignee_name || null,
+                          scheduledDate: dayStr,
+                          startTime: ev.start_time ? String(ev.start_time).slice(0, 5) : null,
+                          endTime: ev.end_time ? String(ev.end_time).slice(0, 5) : null,
+                          pushedToNextDay: Boolean(ev.pushed_to_next_day),
+                          pushedFromDate: ev.pushed_from_date,
+                          pushedToDate: ev.pushed_to_date || dayStr,
+                          extendedTime: ev.extended_time ?? null,
+                          raw: ev,
+                        };
+                        if (item.startTime) scheduledWeekTasks.push(item);
+                        else unscheduledWeekTasks.push(item);
+                      } else {
+                        const st = ev.start_time || (ev.start ? new Date(ev.start).toTimeString().slice(0, 5) : '');
+                        const et = ev.end_time || (ev.end ? new Date(ev.end).toTimeString().slice(0, 5) : '');
+                        if (st) {
+                          weekMeetings.push({
+                            id: `${ev.source}-${ev.id}-${dayStr}`,
+                            title: ev.title,
+                            date: dayStr,
+                            startTime: st.slice(0, 5),
+                            endTime: et ? et.slice(0, 5) : null,
+                            raw: ev,
+                          });
+                        }
+                      }
+                    }
+                  });
 
                   return (
-                    <motion.div variants={itemVariants} key={dayName} className={cn(
-                      "border rounded-xl flex flex-col min-h-[350px]",
-                      isToday ? "border-accent-blue bg-accent-blue/5 shadow-sm" : "border-border-subtle bg-background-secondary/30"
-                    )}>
-                      <div className={cn(
-                        "p-3 border-b text-center backdrop-blur-sm",
-                        isToday ? "bg-accent-blue/10 border-accent-blue/20" : "bg-background-secondary/50 border-border-subtle"
-                      )}>
-                        <span className={cn("text-[11px] font-extrabold uppercase tracking-widest", isToday ? "text-accent-blue" : "text-text-secondary")}>{dayName}</span>
-                        <p className={cn("text-2xl font-black mt-1", isToday ? "text-accent-blue" : "text-text-primary")}>
-                          {dayDate.getDate()}
-                        </p>
-                        {dayTaskEvents.length > 0 && (
-                          <div className="flex items-center justify-center gap-1.5 mt-1 text-[9.5px] font-bold">
-                            <span className="text-emerald-600 dark:text-emerald-400">✓ {dayDoneCount}</span>
-                            <span className="text-text-muted">·</span>
-                            <span className="text-amber-600 dark:text-amber-400">{dayLeftCount} left</span>
-                          </div>
-                        )}
-                      </div>
-                      <div className="p-2 flex-1 space-y-2 relative">
-                        {dayEvents.map((e, idx) => (
-                          <motion.div 
-                            initial={{ opacity: 0, y: 5 }}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={{ delay: idx * 0.05 }}
-                            key={idx} 
-                            className={`bg-background-primary group p-2.5 rounded-lg border border-border-subtle/80 text-left relative hover:border-accent-blue/50 hover:shadow-md transition-all cursor-pointer ${e.source === 'nurofin_task' ? 'space-y-1.5' : 'space-y-1.5'}`}
-                            onClick={() => {
-                              if (e.source === 'nurofin_task') {
-                                const fullTask = allTasks.find(t => String(t.id) === String(e.id));
-                                if (fullTask) {
-                                  setSelectedTaskDetails(fullTask);
-                                  setTaskDetailsOpen(true);
-                                }
-                              } else if (e.source === 'google_calendar') {
-                                const meetLink = e.hangout_link || e.hangoutLink;
-                                const eventLink = e.event_link || e.htmlLink || e.url;
-                                if (meetLink) window.open(meetLink, '_blank');
-                                else if (eventLink) window.open(eventLink, '_blank');
-                                else window.location.href = '/meetings';
-                              } else if (e.source === 'nurofin') {
-                                window.location.href = '/meetings';
-                              }
-                            }}
-                          >
-                            {e.source === 'nurofin_task' ? (
-                              <>
-                                <div className="flex items-center gap-1 flex-wrap pr-6">
-                                  {e.ceoPriority && <PriorityBadge p={e.ceoPriority} />}
-                                  {e.objectiveCode && <CodeChip code={e.objectiveCode} size="xs" />}
-                                  <span className={cn(
-                                    'text-[8.5px] font-bold px-1.5 py-0.5 rounded uppercase',
-                                    (e.status === 'completed' || e.status === 'done')
-                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                  )}>
-                                    {(e.status === 'completed' || e.status === 'done') ? 'Done' : 'Left'}
-                                  </span>
-                                </div>
-                                <h4 className={cn("text-[10.5px] font-bold text-text-primary line-clamp-2 leading-tight", (e.status === 'completed' || e.status === 'done') && "line-through text-text-secondary")}>{e.cleanTitle || e.title}</h4>
-                                {(e.projectName || (viewTeamSchedule && e.assignee_name) || e.pushed_to_next_day) && (
-                                  <div className="flex flex-wrap items-center gap-1 text-[8.5px]">
-                                    {e.projectName && (
-                                      <span className="px-1.5 py-0.5 rounded bg-accent-blue/10 text-accent-blue font-semibold truncate max-w-[110px]">
-                                        {e.projectName}
-                                      </span>
-                                    )}
-                                    {viewTeamSchedule && e.assignee_name && (
-                                      <span className="px-1.5 py-0.5 rounded bg-background-secondary text-text-secondary font-bold truncate max-w-[90px]">
-                                        {e.assignee_name.split(' ')[0]}
-                                      </span>
-                                    )}
-                                    {e.pushed_to_next_day && (
-                                      <span className="px-1.5 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold">
-                                        {formatPushedRange(e.pushed_from_date, e.pushed_to_date || e.date)}
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                                <div className="flex items-center justify-between mt-1.5 text-[9px]">
-                                  <span className="text-text-muted flex items-center gap-0.5">
-                                    <Clock className="w-2.5 h-2.5" /> {e.start_time || ''}
-                                  </span>
-                                  {isOwnSchedule && e.id && (
-                                    <select
-                                      value={e.status}
-                                      onChange={async (ev) => {
-                                        ev.stopPropagation();
-                                        const nextStatus = ev.target.value;
-                                        if (nextStatus === 'completed' || nextStatus === 'done') {
-                                          setSelectedTaskId(String(e.id));
-                                          setTaskExtendedTime('');
-                                          setCompleteTaskOpen(true);
-                                        } else {
-                                          try {
-                                            await tasksService.updateTask(e.id, { status: nextStatus as any });
-                                            loadTasks();
-                                          } catch (err) {
-                                            console.error(err);
-                                          }
-                                        }
-                                      }}
-                                      onClick={ev => ev.stopPropagation()}
-                                      className="bg-transparent text-text-secondary outline-none cursor-pointer p-0 hover:text-accent-blue max-w-[60px] truncate"
-                                    >
-                                      <option value="todo">To Do</option>
-                                      <option value="in_progress">In Prog</option>
-                                      <option value="review">Review</option>
-                                      <option value="completed">Done</option>
-                                      <option value="blocked">On Hold</option>
-                                      <option value="done">Done</option>
-                                    </select>
-                                  )}
-                                </div>
-                                {isOwnSchedule && e.id && e.status !== 'completed' && e.status !== 'done' && (
-                                  <button 
-                                    onClick={(ev) => {
-                                      ev.stopPropagation();
-                                      setSelectedTaskId(e.id);
-                                      const tomorrow = new Date();
-                                      tomorrow.setDate(tomorrow.getDate() + 1);
-                                      setTaskPushDate(tomorrow.toISOString().split('T')[0]);
-                                      setTaskPushOpen(true);
-                                    }}
-                                    className="absolute top-1.5 right-1.5 text-[8px] font-bold text-accent-orange bg-accent-orange/10 hover:bg-accent-orange/20 px-1 py-0.5 rounded transition-colors opacity-0 group-hover:opacity-100"
-                                  >
-                                    Push
-                                  </button>
-                                )}
-                              </>
-                            ) : (
-                              <>
-                                <h4 className="text-xs font-bold text-text-primary pr-4 leading-tight">{e.title}</h4>
-                                <div className="flex items-center justify-between text-[10px]">
-                                  <span className={cn("flex items-center gap-1 font-medium",
-                                    e.source === 'google_calendar' ? 'text-[#4285F4]' : 'text-text-secondary'
-                                  )}>
-                                    {e.source === 'google_calendar' ? (
-                                      <><Globe className="w-3 h-3" /> {e.start ? new Date(e.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}</>
-                                    ) : (
-                                      <><Clock className="w-3 h-3" /> {e.start_time || ''}</>
-                                    )}
-                                  </span>
-                                  <span className={cn("text-[9px] uppercase font-bold border px-1.5 py-0.5 rounded shadow-sm", getEventBadge(e.source, e.type, e))}>
-                                    {e.source === 'google_calendar' ? 'Google' : e.type}
-                                  </span>
-                                </div>
-                              </>
-                            )}
-                            {e.source === 'nurofin' && isOwnSchedule && e.id && (
-                              <button
-                                onClick={() => handleDeleteEvent(e.id)}
-                                className="absolute top-2 right-2 opacity-0 group-hover:opacity-100 text-text-muted hover:text-accent-orange transition-all bg-surface-hover p-1 rounded-md"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                          </motion.div>
-                        ))}
-                        {dayEvents.length === 0 && (
-                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                            <span className="text-[11px] text-text-muted italic font-medium opacity-50">Free</span>
-                          </div>
-                        )}
-                      </div>
-                    </motion.div>
+                    <TimelineScheduleGrid
+                      mode="week"
+                      columns={weekCols}
+                      tasks={scheduledWeekTasks}
+                      meetings={weekMeetings}
+                      unscheduledTasks={unscheduledWeekTasks}
+                      startHour={9}
+                      endHour={23}
+                      canDrag={isOwnSchedule || isAdmin}
+                      canQuickAdd={isOwnSchedule || isAdmin}
+                      onDropTask={async (taskId, targetDate, startTime, endTime) => {
+                        try {
+                          await tasksService.updateTask(String(taskId), {
+                            scheduledDate: targetDate,
+                            scheduledStartTime: startTime,
+                            scheduledEndTime: endTime,
+                          });
+                          await loadTasks();
+                          await loadSchedule();
+                        } catch (err) {
+                          console.error('Failed to reschedule task:', err);
+                        }
+                      }}
+                      onQuickAddSlot={(targetDate, startTime, endTime) => {
+                        window.dispatchEvent(
+                          new CustomEvent('cos:quick-add', {
+                            detail: {
+                              date: targetDate,
+                              start_time: startTime,
+                              end_time: endTime,
+                              assigneeId: selectedUserId || currentUserId,
+                            },
+                          })
+                        );
+                      }}
+                      onTaskClick={item => {
+                        const fullTask = allTasks.find(t => String(t.id) === String(item.id));
+                        if (fullTask) {
+                          setSelectedTaskDetails(fullTask);
+                          setTaskDetailsOpen(true);
+                        }
+                      }}
+                      onMeetingClick={m => {
+                        const raw = m.raw;
+                        if (raw?.source === 'google_calendar') {
+                          const link = raw.hangout_link || raw.hangoutLink || raw.event_link || raw.htmlLink || raw.url;
+                          if (link) window.open(link, '_blank');
+                          else window.location.href = '/meetings';
+                        } else {
+                          window.location.href = '/meetings';
+                        }
+                      }}
+                    />
                   );
-                })}
-                </motion.div>
+                })()}
               </div>
             </TabsContent>
 
@@ -3588,6 +3553,28 @@ export default function PlannerPage() {
                       {selectedTaskDetails.priority}
                     </span>
                   </div>
+                </div>
+                <div className="border-t border-border-subtle pt-3">
+                  <h4 className="text-xs font-bold text-text-secondary uppercase tracking-wider mb-2">
+                    Updates &amp; Follow-ups ({taskDetailsComments.length})
+                  </h4>
+                  {loadingTaskComments ? (
+                    <div className="text-xs text-text-secondary italic">Loading updates…</div>
+                  ) : taskDetailsComments.length > 0 ? (
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                      {taskDetailsComments.map(c => (
+                        <div key={c.id} className="p-2 rounded-lg bg-background-primary border border-border-subtle text-xs">
+                          <div className="text-[10.5px] text-text-secondary">
+                            <b className="text-text-primary">{c.user_name}</b>
+                            {c.created_at ? ` · ${c.created_at.slice(0, 16).replace('T', ' ')}` : ''}
+                          </div>
+                          <div className="text-text-primary mt-0.5 whitespace-pre-line">{c.content}</div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-text-secondary italic">No updates added yet.</div>
+                  )}
                 </div>
               </div>
               <div className="flex justify-end mt-4 pt-4 border-t border-border-subtle">

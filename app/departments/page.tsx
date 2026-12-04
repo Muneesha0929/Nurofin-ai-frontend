@@ -693,7 +693,7 @@ function ObjectiveCard({ o, n, dept, q, people, projects, reload }: { o: Objecti
         <div className="flex-1 min-w-[220px]">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <button onClick={() => (inspectMode === 'dropdown' ? setShowOtherDetails(v => !v) : openPanel(o.id))} title={o.title} className="text-[13.5px] font-bold text-left hover:text-accent-blue cursor-pointer min-w-0 max-w-full break-words">{o.title}</button>
-            <PriorityPicker objectiveId={o.id} value={prio} canEdit={canPrio} onChanged={p => { setPrio(p); reload(); }} />
+            <PriorityPicker objectiveId={o.id} value={prio} canEdit={canPrio || can_plan || (!!o.owner && String(o.owner.id) === String(me))} onChanged={p => { setPrio(p); reload(); }} />
             {updateCount > 0 && (
               <button
                 type="button"
@@ -881,7 +881,7 @@ function SubRow({ c, code, dept, q, people, projects, reload }: { c: ObjectiveNo
       <div className="flex-1 min-w-[200px]">
         <div className="flex items-center gap-2 flex-wrap min-w-0">
           <button onClick={() => (inspectMode === 'dropdown' ? setOpenTasks(!openTasks) : openPanel(c.id))} title={c.title} className="font-medium text-left hover:text-accent-blue cursor-pointer min-w-0 max-w-full break-words">{c.title}</button>
-          <PriorityPicker objectiveId={c.id} value={prio} canEdit={canPrio} onChanged={p => { setPrio(p); reload(); }} />
+          <PriorityPicker objectiveId={c.id} value={prio} canEdit={canPrio || dept.permissions.can_plan || (!!c.owner && String(c.owner.id) === String(me))} onChanged={p => { setPrio(p); reload(); }} />
           {updateCount > 0 && (
             <button
               type="button"

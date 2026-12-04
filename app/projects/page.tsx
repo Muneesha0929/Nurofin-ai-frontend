@@ -8,7 +8,8 @@ import { cn } from '@/utils/cn';
 import { projectsService } from '@/services/projects';
 import { usersService } from '@/services/users';
 import { workcenterService, WCTask, WCHistoryEntry, WCTransfer } from '@/services/workcenter';
-import { UserProfile as User } from '@/types';
+import { issuesService } from '@/services/issues';
+import { Issue, UserProfile as User } from '@/types';
 import { 
   Briefcase, 
   Users, 
@@ -57,7 +58,7 @@ type ProjectFormValues = z.infer<typeof projectSchema>;
 export default function ProjectsPage() {
   const { projects, setProjects, addProject, userProfile } = useStore();
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'overview' | 'tasks' | 'team' | 'timeline' | 'finance' | 'activity'>('overview');
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'overview' | 'tasks' | 'issues' | 'team' | 'timeline' | 'finance' | 'activity'>('overview');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -79,9 +80,11 @@ export default function ProjectsPage() {
   const [quickTaskDueDate, setQuickTaskDueDate] = useState('');
   const [quickTaskStatus, setQuickTaskStatus] = useState('in_progress');
 
-  // Project Tasks from workcenter (Phase 3 — single source of truth)
+  // Project Tasks & Issues from workcenter / issues APIs
   const [projectTasks, setProjectTasks] = useState<WCTask[]>([]);
   const [projectTasksLoading, setProjectTasksLoading] = useState(false);
+  const [projectIssues, setProjectIssues] = useState<Issue[]>([]);
+  const [projectIssuesLoading, setProjectIssuesLoading] = useState(false);
   const [expandedTaskIds, setExpandedTaskIds] = useState<Set<number>>(new Set());
   const [addSubtaskForId, setAddSubtaskForId] = useState<number | null>(null);
   const [subtaskTitle, setSubtaskTitle] = useState('');
@@ -242,12 +245,12 @@ export default function ProjectsPage() {
     }
   };
 
-  // Load project tasks from workcenter API
+  // Load project tasks & issues from API
   const loadProjectTasks = async (projId: string) => {
     if (!projId) return;
     setProjectTasksLoading(true);
     try {
-      const res = await workcenterService.getTasks({ project_id: parseInt(projId), page_size: 200 });
+      const res = await workcenterService.getTasks({ project_id: parseInt(projId), page_size: 500 });
       setProjectTasks(res.tasks || []);
     } catch (err) {
       console.error('Failed to load project tasks:', err);
@@ -257,12 +260,44 @@ export default function ProjectsPage() {
     }
   };
 
-  // Load tasks when entering workspace or switching to tasks tab
-  useEffect(() => {
-    if (selectedProjectId && activeWorkspaceTab === 'tasks') {
-      loadProjectTasks(selectedProjectId);
+  const loadProjectIssues = async (projId: string) => {
+    if (!projId) return;
+    setProjectIssuesLoading(true);
+    try {
+      const res = await issuesService.getIssues({ project_id: parseInt(projId), include_resolved: true });
+      setProjectIssues(res.issues || []);
+    } catch (err) {
+      console.error('Failed to load project issues:', err);
+      setProjectIssues([]);
+    } finally {
+      setProjectIssuesLoading(false);
     }
-  }, [selectedProjectId, activeWorkspaceTab]);
+  };
+
+  // Load tasks & issues when entering workspace and stay synced with Quick Add / Issue updates
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setProjectTasks([]);
+      setProjectIssues([]);
+      return;
+    }
+    loadProjectTasks(selectedProjectId);
+    loadProjectIssues(selectedProjectId);
+    const onRefresh = () => {
+      loadProjectTasks(selectedProjectId);
+      loadProjectIssues(selectedProjectId);
+    };
+    window.addEventListener('task:created', onRefresh);
+    window.addEventListener('issue:created', onRefresh);
+    window.addEventListener('issue:updated', onRefresh);
+    window.addEventListener('cos:changed', onRefresh);
+    return () => {
+      window.removeEventListener('task:created', onRefresh);
+      window.removeEventListener('issue:created', onRefresh);
+      window.removeEventListener('issue:updated', onRefresh);
+      window.removeEventListener('cos:changed', onRefresh);
+    };
+  }, [selectedProjectId]);
 
   const handleQuickTaskSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -765,7 +800,8 @@ export default function ProjectsPage() {
             <div className="flex items-center gap-1 overflow-x-auto scrollbar-none border-b border-border-subtle text-xs font-bold text-text-secondary uppercase tracking-wider select-none bg-surface-card px-3 sm:px-4 py-1.5 rounded-xl border whitespace-nowrap">
               {([
                 { key: 'overview', label: 'Overview' },
-                { key: 'tasks', label: 'Tasks' },
+                { key: 'tasks', label: `Tasks (${projectTasks.length})` },
+                { key: 'issues', label: `Issues (${projectIssues.length})` },
                 { key: 'team', label: 'Team' },
                 { key: 'timeline', label: 'Timeline' },
                 { key: 'finance', label: 'Finance' },
@@ -810,15 +846,27 @@ export default function ProjectsPage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
                       <div className="bg-background-primary p-4 rounded-xl border border-border-subtle/40 shadow-sm">
                         <span className="text-[10px] text-text-secondary uppercase font-bold block mb-1">Members</span>
                         <span className="text-xl font-black text-text-primary">{selectedProject.members.length}</span>
                       </div>
-                      <div className="bg-background-primary p-4 rounded-xl border border-border-subtle/40 shadow-sm">
+                      <button
+                        type="button"
+                        onClick={() => setActiveWorkspaceTab('tasks')}
+                        className="bg-background-primary p-4 rounded-xl border border-border-subtle/40 hover:border-accent-blue/40 shadow-sm text-left cursor-pointer transition-colors"
+                      >
                         <span className="text-[10px] text-text-secondary uppercase font-bold block mb-1">Tasks</span>
-                        <span className="text-xl font-black text-text-primary">{(selectedProject.tasks || []).length}</span>
-                      </div>
+                        <span className="text-xl font-black text-text-primary">{projectTasks.length || (selectedProject.tasks || []).length}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveWorkspaceTab('issues')}
+                        className="bg-background-primary p-4 rounded-xl border border-border-subtle/40 hover:border-accent-red/40 shadow-sm text-left cursor-pointer transition-colors"
+                      >
+                        <span className="text-[10px] text-text-secondary uppercase font-bold block mb-1">Issues</span>
+                        <span className="text-xl font-black text-accent-red">{projectIssues.length}</span>
+                      </button>
                       <div className="bg-background-primary p-4 rounded-xl border border-border-subtle/40 shadow-sm">
                         <span className="text-[10px] text-text-secondary uppercase font-bold block mb-1">Completed</span>
                         <span className="text-xl font-black text-accent-green">{(selectedProject.tasks || []).filter(t => t.status === 'done' || t.status === 'completed').length}</span>
@@ -1013,6 +1061,63 @@ export default function ProjectsPage() {
                         handleAddSubtaskSubmit={handleAddSubtask}
                         users={availableUsers}
                       />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Issues Tab — shows open, in-progress, resolved & closed issues for this project */}
+              {activeWorkspaceTab === 'issues' && (
+                <div className="bg-surface-card p-6 rounded-2xl border border-border-subtle space-y-4 text-left">
+                  <div className="flex items-center justify-between pb-3 border-b border-border-subtle/50">
+                    <h3 className="text-xs font-bold text-text-secondary uppercase tracking-wider">
+                      Project Issues ({projectIssues.length})
+                    </h3>
+                    <a
+                      href={`/issues?project=${selectedProject.id}`}
+                      className="text-2xs text-accent-blue hover:underline font-extrabold uppercase tracking-wider"
+                    >
+                      Open in Issue Center →
+                    </a>
+                  </div>
+                  {projectIssuesLoading ? (
+                    <div className="flex items-center justify-center py-8 gap-2 text-text-muted">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span className="text-xs">Loading issues...</span>
+                    </div>
+                  ) : projectIssues.length === 0 ? (
+                    <div className="text-center py-8 text-xs text-text-muted">No issues reported under this project yet.</div>
+                  ) : (
+                    <div className="divide-y divide-border-subtle/60 border border-border-subtle rounded-xl bg-background-primary overflow-hidden">
+                      {projectIssues.map(iss => (
+                        <div key={iss.id} className="p-3.5 flex flex-wrap items-center justify-between gap-3 hover:bg-surface-hover/40">
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-xs font-bold text-text-primary">{iss.title}</span>
+                              <span className={cn(
+                                'px-2 py-0.5 rounded border text-[9px] font-bold uppercase',
+                                iss.status === 'resolved' || iss.status === 'closed'
+                                  ? 'text-accent-green bg-accent-green/10 border-accent-green/25'
+                                  : iss.status === 'in_progress'
+                                    ? 'text-accent-blue bg-accent-blue/10 border-accent-blue/25'
+                                    : 'text-accent-red bg-accent-red/10 border-accent-red/25'
+                              )}>
+                                {iss.status.replace('_', ' ')}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded border border-border-subtle text-[9px] font-bold uppercase text-text-secondary">
+                                {iss.severity}
+                              </span>
+                            </div>
+                            {iss.description && (
+                              <p className="text-[11px] text-text-secondary line-clamp-1">{iss.description}</p>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-text-secondary shrink-0 flex items-center gap-3">
+                            <span>{iss.assigneeName || iss.assignedTo || 'Unassigned'}</span>
+                            {iss.deadline && <span className="font-mono">{iss.deadline}</span>}
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -2058,10 +2163,16 @@ function GroupedTaskFeed({
   };
 
   const [expandedTasks, setExpandedTasks] = useState<Record<number, boolean>>({});
+  const hasTodaySubtask = (t: any): boolean => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    return Array.isArray(t?.subtasks) && t.subtasks.some((st: any) => String(st.created_at || '').slice(0, 10) === todayStr || hasTodaySubtask(st));
+  };
 
   const toggleExpandTask = (taskId: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    setExpandedTasks(prev => ({ ...prev, [taskId]: !prev[taskId] }));
+    const tObj = tasks.find(x => Number(x.id) === Number(taskId));
+    const current = expandedTasks[taskId] ?? hasTodaySubtask(tObj);
+    setExpandedTasks(prev => ({ ...prev, [taskId]: !current }));
   };
 
   const getPriorityColorLocal = (priority: string) => {
@@ -2124,7 +2235,7 @@ function GroupedTaskFeed({
                   const today = new Date().toISOString().split('T')[0];
                   const isOverdue = task.deadline && task.deadline < today && task.status !== 'completed' && task.status !== 'done';
                   const hasSubtasks = task.subtasks && task.subtasks.length > 0;
-                  const isTaskExpanded = !!expandedTasks[task.id];
+                  const isTaskExpanded = expandedTasks[task.id] ?? hasTodaySubtask(task);
                   const completedSubtasks = task.subtasks ? task.subtasks.filter(s => s.status === 'completed' || s.status === 'done').length : 0;
                   const totalSubtasks = task.subtasks ? task.subtasks.length : 0;
 
