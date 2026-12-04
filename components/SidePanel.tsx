@@ -119,8 +119,23 @@ export function UpdateMetaLine({ createdAt, userName }: { createdAt?: string | n
 
 /* ------------------------------------------------------------ Objective Panel */
 
-export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number; onClose: () => void; onChanged?: () => void; onOpen?: (id: number) => void }) {
+export function ObjectivePanel({
+  id,
+  onClose,
+  onChanged,
+  onOpen,
+  priorityOnly = false,
+  pinnedTaskIds,
+}: {
+  id: number;
+  onClose: () => void;
+  onChanged?: () => void;
+  onOpen?: (id: number) => void;
+  priorityOnly?: boolean;
+  pinnedTaskIds?: number[];
+}) {
   const [o, setO] = useState<ObjectiveDetail | null>(null);
+  const [showAllTasks, setShowAllTasks] = useState(!priorityOnly);
   const [taskPanel, setTaskPanel] = useState<WCTask | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [customPct, setCustomPct] = useState('0');
@@ -305,8 +320,8 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
             </div>
             <div>
               <Label>Priority</Label>
-              {canSetPriority(userProfile) || prio
-                ? <PriorityPicker objectiveId={o.id} value={prio} canEdit={canSetPriority(userProfile)} onChanged={p => { setPrio(p); load(); onChanged?.(); }} />
+              {(canSetPriority(userProfile) || o.permissions.can_plan || String(o.owner?.id || '') === String(userProfile?.id || '') || String(o.department?.hod?.id || '') === String(userProfile?.id || '') || prio)
+                ? <PriorityPicker objectiveId={o.id} value={prio} canEdit={canSetPriority(userProfile) || o.permissions.can_plan || String(o.owner?.id || '') === String(userProfile?.id || '') || String(o.department?.hod?.id || '') === String(userProfile?.id || '')} onChanged={p => { setPrio(p); load(); onChanged?.(); }} />
                 : <span className="text-text-secondary text-[12px]">None</span>}
             </div>
             <div>
@@ -380,34 +395,85 @@ export function ObjectivePanel({ id, onClose, onChanged, onOpen }: { id: number;
           {o.children.length > 0 && (
             <div>
               <Label>Sub-objectives ({o.children.filter(c => c.status === 'done').length}/{o.children.length} done)</Label>
-              <div className="border border-border-subtle rounded-xl overflow-hidden max-h-28 overflow-y-auto">
-                {o.children.map((c, idx) => (
-                  <button key={c.id} onClick={() => onOpen?.(c.id)} className="w-full text-left flex items-center gap-2 px-3 py-1.5 border-t border-border-subtle first:border-t-0 hover:bg-surface-hover cursor-pointer">
-                    <CodeChip code={codeOf(c, prefix, o.code ? `${o.code}.${idx + 1}` : undefined)} size="xs" />
-                    <span className="flex-1 min-w-0 text-[12px] font-medium truncate" title={c.title}>{c.title}</span>
-                    <span className="text-[11px] text-text-secondary shrink-0">{fmtDay(c.deadline)}</span>
-                    <PriorityBadge p={c.priority} />
-                    <StatusChip status={c.status} overdue={c.overdue} />
-                  </button>
-                ))}
+              <div className="border border-border-subtle rounded-xl divide-y divide-border-subtle">
+                {o.children.map((c, idx) => {
+                  const subCanPrio =
+                    canSetPriority(userProfile) ||
+                    o.permissions.can_plan ||
+                    String(c.owner?.id || '') === String(userProfile?.id || '') ||
+                    String(o.owner?.id || '') === String(userProfile?.id || '') ||
+                    String(o.department?.hod?.id || '') === String(userProfile?.id || '');
+                  return (
+                    <div key={c.id} className="w-full flex items-center gap-2 px-3 py-1.5 hover:bg-surface-hover">
+                      <button type="button" onClick={() => onOpen?.(c.id)} className="flex-1 min-w-0 flex items-center gap-2 text-left cursor-pointer">
+                        <CodeChip code={codeOf(c, prefix, o.code ? `${o.code}.${idx + 1}` : undefined)} size="xs" />
+                        <span className="flex-1 min-w-0 text-[12px] font-medium truncate" title={c.title}>{c.title}</span>
+                      </button>
+                      <span className="text-[11px] text-text-secondary shrink-0">{fmtDay(c.deadline)}</span>
+                      <PriorityPicker
+                        objectiveId={c.id}
+                        value={c.priority ?? null}
+                        canEdit={subCanPrio}
+                        onChanged={() => { load(); onChanged?.(); }}
+                      />
+                      <StatusChip status={c.status} overdue={c.overdue} />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          <div>
-            <Label>Tasks ({o.tasks.filter(t => t.done).length}/{o.tasks.length} done)</Label>
-            <ObjectiveTasks
-              objectiveId={o.id}
-              tasks={o.tasks}
-              people={[o.department.hod, ...(o.department.members || [])].filter((p, i, a): p is PersonBrief => !!p && a.findIndex(x => x?.id === p.id) === i)}
-              parentCode={fullCode}
-              startIndex={o.children.length ? o.children.length + 1 : 1}
-              projectId={o.project_id}
-              onOpenTask={openTask}
-              canPlan={o.permissions.can_plan}
-              onChanged={() => { load(); onChanged?.(); }}
-            />
-          </div>
+          {(() => {
+            const pinnedSet = new Set(pinnedTaskIds || []);
+            const filteredTasks = showAllTasks
+              ? o.tasks
+              : o.tasks.filter(tk => {
+                  const hasPrio = Boolean(tk.ceo_priority || (tk as any).is_pinned || pinnedSet.has(Number(tk.id)));
+                  if (pinnedSet.size > 0) return Boolean((tk as any).is_pinned || pinnedSet.has(Number(tk.id)));
+                  return hasPrio;
+                });
+            return (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <Label>
+                    {showAllTasks
+                      ? `Tasks (${o.tasks.filter(t => t.done).length}/${o.tasks.length} done)`
+                      : `Priority / Pinned Tasks (${filteredTasks.length}/${o.tasks.length})`}
+                  </Label>
+                  {priorityOnly && o.tasks.length > filteredTasks.length && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTasks(true)}
+                      className="text-[11px] font-semibold text-accent-blue hover:underline cursor-pointer"
+                    >
+                      Show all ({o.tasks.length})
+                    </button>
+                  )}
+                  {priorityOnly && showAllTasks && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllTasks(false)}
+                      className="text-[11px] font-semibold text-accent-blue hover:underline cursor-pointer"
+                    >
+                      Priority only
+                    </button>
+                  )}
+                </div>
+                <ObjectiveTasks
+                  objectiveId={o.id}
+                  tasks={filteredTasks}
+                  people={[o.department.hod, ...(o.department.members || [])].filter((p, i, a): p is PersonBrief => !!p && a.findIndex(x => x?.id === p.id) === i)}
+                  parentCode={fullCode}
+                  startIndex={o.children.length ? o.children.length + 1 : 1}
+                  projectId={o.project_id}
+                  onOpenTask={openTask}
+                  canPlan={o.permissions.can_plan}
+                  onChanged={() => { load(); onChanged?.(); }}
+                />
+              </div>
+            );
+          })()}
           {error && <div className="text-[12px] text-accent-red">{error}</div>}
         </div>
 
@@ -602,7 +668,7 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
       const updated = await workcenterService.updateTask(t.id, {
         title: editTitle.trim(),
         description: editDesc.trim(),
-        ...(editAssigneeId ? { assigned_to_id: Number(editAssigneeId) } : {}),
+        assigned_to_id: editAssigneeId ? Number(editAssigneeId) : 0,
         ...(isCeo ? { ceo_priority: (editCeoPriority || null) as any } : {}),
       });
       setT(prev => ({ ...prev, ...updated }));
@@ -652,15 +718,27 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
       code={code}
       title={cleanTitle}
       onClose={onClose}
-      headerActions={canChange ? (
-        <button
-          type="button"
-          onClick={() => setEditing(!editing)}
-          className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
-        >
-          <Pencil size={11} /> {editing ? 'Cancel' : 'Edit'}
-        </button>
-      ) : null}
+      headerActions={
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('cos:create-subtask', { detail: { parentId: t.id, parentTitle: cleanTitle, kind: 'task' } }))}
+            className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer text-accent-blue"
+            title="Create sub-task under this task in the Global Task Bar"
+          >
+            + Sub-task
+          </button>
+          {canChange && (
+            <button
+              type="button"
+              onClick={() => setEditing(!editing)}
+              className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Pencil size={11} /> {editing ? 'Cancel' : 'Edit'}
+            </button>
+          )}
+        </div>
+      }
     >
       {/* FIXED NON-SCROLLABLE TOP DETAILS SECTION */}
       <div className="shrink-0 px-5 py-3.5 border-b border-border-subtle space-y-3 bg-background-secondary max-h-[58%] overflow-y-auto">
@@ -715,11 +793,11 @@ export function TaskPanel({ task, canChange, onClose, onChanged }: { task: WCTas
                 </span>
               )}
               <StatusChip status={t.status} overdue={overdue} />
-              {(isCeo || (t as any).ceo_priority) && (
+              {(isCeo || String(t.assigned_to_id || '') === String(userProfile?.id || '') || (t as any).ceo_priority) && (
                 <PriorityPicker
                   taskId={t.id}
                   value={(t as any).ceo_priority ?? null}
-                  canEdit={isCeo}
+                  canEdit={isCeo || String(t.assigned_to_id || '') === String(userProfile?.id || '')}
                   onChanged={reloadTask}
                 />
               )}

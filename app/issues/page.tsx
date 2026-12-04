@@ -82,6 +82,7 @@ function IssueCenterPage() {
   const [projects, setProjects] = useState<any[]>([]);
 
   const [selectedIssue, setSelectedIssue] = useState<Issue | null>(null);
+  const [linkedIssueTasks, setLinkedIssueTasks] = useState<any[]>([]);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [followupText, setFollowupText] = useState('');
@@ -115,7 +116,7 @@ function IssueCenterPage() {
     if (!background) setError(null);
     try {
       const [issuesData, usersData, projectsData] = await Promise.all([
-        issuesService.getIssues(),
+        issuesService.getIssues({ include_resolved: true }),
         usersService.getUsers(),
         projectsService.getProjects(),
       ]);
@@ -163,10 +164,16 @@ function IssueCenterPage() {
     const onRefresh = () => loadData(true);
     window.addEventListener('app:refresh', onRefresh);
     window.addEventListener('issue:updated', onRefresh);
+    window.addEventListener('issue:created', onRefresh);
+    window.addEventListener('task:created', onRefresh);
+    window.addEventListener('cos:changed', onRefresh);
     return () => {
       clearInterval(interval);
       window.removeEventListener('app:refresh', onRefresh);
       window.removeEventListener('issue:updated', onRefresh);
+      window.removeEventListener('issue:created', onRefresh);
+      window.removeEventListener('task:created', onRefresh);
+      window.removeEventListener('cos:changed', onRefresh);
     };
   }, [loadData, createOpen, detailOpen]);
 
@@ -338,12 +345,27 @@ function IssueCenterPage() {
 
   const openDetail = async (issue: Issue) => {
     setSelectedIssue(issue);
+    setLinkedIssueTasks([]);
     setDetailOpen(true);
     setDetailLoading(true);
     setFollowupText('');
     try {
-      const fresh = await issuesService.getIssue(parseInt(issue.id));
+      const [fresh, tasksRes] = await Promise.all([
+        issuesService.getIssue(parseInt(issue.id)),
+        workcenterService.getTasks({
+          project_id: issue.projectId ? parseInt(issue.projectId) : undefined,
+          page_size: 300,
+        }).catch(() => ({ tasks: [] })),
+      ]);
       setSelectedIssue(fresh);
+      const cleanIssueTitle = (fresh.title || issue.title || '').trim().toLowerCase();
+      const matched = (tasksRes.tasks || []).filter((t: any) => {
+        const src = String(t.source || '');
+        if (src === `issue:${issue.id}`) return true;
+        const cleanTaskTitle = String(t.title || '').replace(/^\[Issue\]\s*/i, '').trim().toLowerCase();
+        return Boolean(cleanIssueTitle && cleanTaskTitle === cleanIssueTitle);
+      });
+      setLinkedIssueTasks(matched);
     } catch {
     } finally {
       setDetailLoading(false);
@@ -857,6 +879,51 @@ function IssueCenterPage() {
 
               {selectedIssue.external && (
                 <BuildTrackDetails issueId={parseInt(selectedIssue.id)} onEnlarge={setPreviewImage} />
+              )}
+
+              {linkedIssueTasks.length > 0 && (
+                <div className="bg-background-primary rounded-lg border border-border-subtle p-3 space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                    Linked Task Center Items &amp; Subtasks
+                  </div>
+                  <div className="space-y-1.5">
+                    {linkedIssueTasks.map((lt: any) => (
+                      <div key={lt.id} className="rounded-md border border-border-subtle/70 bg-background-secondary px-2.5 py-2 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <a
+                            href={`/workcenter?task=${lt.id}`}
+                            className="font-bold text-text-primary hover:text-accent-blue truncate"
+                          >
+                            {lt.title}
+                          </a>
+                          <div className="flex items-center gap-2 shrink-0 text-[10.5px] text-text-secondary">
+                            <span>{lt.assigned_to_name || 'Unassigned'}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-background-primary border border-border-subtle font-semibold uppercase text-[9.5px]">
+                              {lt.status}
+                            </span>
+                          </div>
+                        </div>
+                        {Array.isArray(lt.subtasks) && lt.subtasks.length > 0 && (
+                          <div className="pl-3 border-l-2 border-purple-500/30 space-y-1">
+                            {lt.subtasks.map((st: any) => (
+                              <div key={st.id} className="flex items-center justify-between gap-2 text-[11px]">
+                                <a
+                                  href={`/workcenter?task=${st.id}`}
+                                  className="font-semibold text-text-primary hover:text-accent-blue truncate"
+                                >
+                                  ↳ {st.title}
+                                </a>
+                                <span className="text-text-secondary shrink-0 text-[10px]">
+                                  {st.assigned_to_name || 'Unassigned'} · {st.status}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
 
               <div className="space-y-1.5">

@@ -569,7 +569,7 @@ function ObjectiveBlock({ o, n, d, me, onlyMine, activeProjId, projects, people,
             <button onClick={() => open(o.id)} title={o.title} className="text-left flex items-center gap-1.5 text-[14px] font-bold text-text-primary hover:text-accent-blue min-w-0 max-w-full">
               <Target size={13} className="text-accent-blue shrink-0" /><span className="truncate">{o.title}</span>
             </button>
-            <PriorityPicker objectiveId={o.id} value={prio} canEdit={canPrio} onChanged={p => { setPrio(p); reload(); }} />
+            <PriorityPicker objectiveId={o.id} value={prio} canEdit={canPrio || d.can_plan || o.owner?.id === me} onChanged={p => { setPrio(p); reload(); }} />
             <ProjectBadgeEditor item={o} canEdit={canEditProj} projects={projects} onSaved={reload} onError={setError} />
           </div>
           <span className="flex flex-wrap items-center gap-x-1.5 text-[12px] text-text-secondary">
@@ -640,7 +640,7 @@ function TaskRow({ c, code, d, me, defaultExpanded, focusId, projects, people, o
             <button onClick={() => open(c.id)} title={c.title} className="text-left min-w-0 max-w-full">
               <span className={cn('font-medium text-text-primary hover:text-accent-blue line-clamp-2 break-words', c.status === 'done' && 'line-through text-text-secondary')}>{c.title}</span>
             </button>
-            <PriorityPicker objectiveId={c.id} value={prio} canEdit={canPrio} onChanged={p => { setPrio(p); reload(); }} />
+            <PriorityPicker objectiveId={c.id} value={prio} canEdit={canPrio || d.can_plan || c.owner?.id === me} onChanged={p => { setPrio(p); reload(); }} />
             <ProjectBadgeEditor item={c} canEdit={canEditProj} projects={projects} onSaved={reload} onError={setError} />
           </div>
           {(c.tasks.length > 0 || error) && <span className="block text-[11.5px] text-text-secondary">{error ? <span className="text-accent-red">{error}</span> : `${c.tasks.filter(t => t.done).length}/${c.tasks.length} Task Center tasks done`}</span>}

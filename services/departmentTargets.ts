@@ -48,6 +48,9 @@ export interface ObjectiveNode {
   overdue: boolean;
   health?: Health;
   progress_from?: 'tasks' | 'children' | 'manual';
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_followup_at?: string | null;
   tasks: LinkedTask[];
   updates?: ObjectiveUpdateEntry[];
   update_count?: number;
@@ -89,6 +92,15 @@ export interface LinkedTask {
   scheduled_date?: string | null;
   scheduled_start_time?: string | null;
   scheduled_end_time?: string | null;
+  actual_completion_date?: string | null;
+  extended_time?: number | null;
+  verification_status?: string | null;
+  verification_note?: string | null;
+  is_pinned?: boolean;
+  ceo_warned?: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+  last_followup_at?: string | null;
   progress?: number;
   overdue: boolean;
   project_id?: number | null;

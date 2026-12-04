@@ -5,6 +5,7 @@ import Sidebar from '@/components/layout/Sidebar';
 import Topbar from '@/components/layout/Topbar';
 import GlobalChat from '@/components/layout/GlobalChat';
 import GlobalAssignmentPopup from '@/components/layout/GlobalAssignmentPopup';
+import CeoWarningPopup from '@/components/layout/CeoWarningPopup';
 import GlobalQuickAddBar from '@/components/layout/GlobalQuickAddBar';
 import PriorityPopups from '@/components/priorities/PriorityPopups';
 import { MeetingReminder } from '@/components/meetings/MeetingWidgets';
@@ -391,6 +392,7 @@ export default function ClientLayout({
           {/* Floating AI Helper overlay */}
           <GlobalChat />
           <GlobalAssignmentPopup />
+          <CeoWarningPopup />
           <PriorityPopups />
           <MeetingReminder />
         </div>

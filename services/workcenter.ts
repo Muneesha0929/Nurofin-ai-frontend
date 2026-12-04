@@ -79,17 +79,34 @@ export interface WCTask {
   scheduled_date?: string | null;
   scheduled_start_time?: string | null;
   scheduled_end_time?: string | null;
+  updated_at?: string | null;
+  last_followup_at?: string | null;
+  verification_status?: string | null;
+  verification_note?: string | null;
+  verified_by_id?: number | null;
+  verified_at?: string | null;
+  is_pinned?: boolean;
+  ceo_warned?: boolean;
+  ceo_warned_at?: string | null;
   subtasks: {
     id: number;
     title: string;
     status: string;
     assigned_to_id: number | null;
     assigned_to_name: string | null;
+    assigned_by_id?: number | null;
+    assigned_by_name?: string | null;
     priority?: string;
     deadline?: string | null;
     original_deadline?: string | null;
     deadline_changes?: number;
     start_date?: string | null;
+    scheduled_date?: string | null;
+    scheduled_start_time?: string | null;
+    scheduled_end_time?: string | null;
+    actual_completion_date?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
     assigned_to_avatar?: string | null;
     description?: string | null;
     subtasks?: any[];
@@ -260,6 +277,10 @@ export interface UpdateTaskPayload {
   scheduled_start_time?: string | null;
   scheduled_end_time?: string | null;
   parent_id?: number | null;
+  verification_status?: string | null;
+  verification_note?: string | null;
+  is_pinned?: boolean;
+  ceo_warned?: boolean;
 }
 
 export const workcenterService = {
@@ -335,6 +356,14 @@ export const workcenterService = {
     taskIds.forEach(id => qs.append('task_ids', String(id)));
     return api(`${BASE}/bulk/parent?${qs.toString()}`, { method: 'PUT' });
   },
+
+  bulkWarn: (taskIds: number[], warned = true, objectiveIds: number[] = []) =>
+    api<{ updated: number; warned: boolean }>(`${BASE}/bulk/warn`, {
+      method: 'POST',
+      body: JSON.stringify({ task_ids: taskIds, objective_ids: objectiveIds, warned }),
+    }),
+
+  getMyWarnedTasks: () => api<WCTask[]>(`${BASE}/warned/mine`),
 
   /** Give several tasks to one person (0 = unassign). One PUT each; resolves with the ids that failed. */
   reassignTasks: async (taskIds: number[], userId: number) => {

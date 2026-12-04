@@ -33,8 +33,13 @@ export default function GlobalQuickAddBar() {
         setTimeout(() => document.getElementById('global-quick-add-input')?.focus(), 50);
       }
     };
+    const onClearSubtask = () => setSubtaskParent(null);
     window.addEventListener('cos:create-subtask', onSubtask);
-    return () => window.removeEventListener('cos:create-subtask', onSubtask);
+    window.addEventListener('cos:clear-subtask', onClearSubtask);
+    return () => {
+      window.removeEventListener('cos:create-subtask', onSubtask);
+      window.removeEventListener('cos:clear-subtask', onClearSubtask);
+    };
   }, []);
 
   const loadData = useCallback(async () => {
@@ -125,7 +130,16 @@ export default function GlobalQuickAddBar() {
           {subtaskParent && (
             <div className="mb-1.5 flex items-center justify-between rounded-xl bg-accent-blue text-white px-3 py-1.5 text-xs font-medium shadow-lg">
               <span>Creating sub-task for: <b>{subtaskParent.parentTitle}</b></span>
-              <button type="button" onClick={() => setSubtaskParent(null)} className="underline hover:opacity-80">Cancel</button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSubtaskParent(null);
+                  window.dispatchEvent(new CustomEvent('cos:clear-subtask'));
+                }}
+                className="underline hover:opacity-80 cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           )}
           <QuickAddTaskInput

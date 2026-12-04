@@ -855,14 +855,17 @@ function TaskRowNode({
               changes={task.deadline_changes} done={task.done} canEdit={canMoveDeadline}
               title={`${code} ${cleanTitle}`} onChanged={() => { onChanged(); }}
             />
-            {(canSetPriority(userProfile) || task.ceo_priority) && (
-              <PriorityPicker
-                taskId={task.id}
-                value={(task.ceo_priority as Priority) ?? null}
-                canEdit={canSetPriority(userProfile)}
-                onChanged={() => { onChanged(); }}
-              />
-            )}
+            {(() => {
+              const canEditTaskPrio = canSetPriority(userProfile) || Boolean(canPlan) || String(task.assignee?.id || '') === String(userProfile?.id || '');
+              return (canEditTaskPrio || task.ceo_priority) ? (
+                <PriorityPicker
+                  taskId={task.id}
+                  value={(task.ceo_priority as Priority) ?? null}
+                  canEdit={canEditTaskPrio}
+                  onChanged={() => { onChanged(); }}
+                />
+              ) : null;
+            })()}
             <select
               aria-label="Task progress percentage"
               value={Math.round((task.done ? 100 : (task.progress ?? 0)) / 10) * 10}

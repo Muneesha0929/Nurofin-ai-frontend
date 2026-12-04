@@ -50,6 +50,7 @@ export interface UserAvailabilityResponse {
   is_busy: boolean;
   reasons: string[];
   conflicts: AvailabilityConflict[];
+  busy_blocks?: { type: string; title: string; start_time: string; end_time: string }[];
   status_color: 'red' | 'green';
   alternative_times: AvailabilityAlternative[];
 }

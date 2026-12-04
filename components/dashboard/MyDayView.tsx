@@ -53,8 +53,8 @@ interface MyDayViewProps {
   onCompleteTask: (taskId: number) => void;
   onTaskPatched?: (taskId: number, patch: Partial<WCTask>) => void;
   prefillAssignee?: TeammateUser | null;
-  agendaFilter?: 'today' | 'scheduled' | 'all';
-  onAgendaFilterChange?: (mode: 'today' | 'scheduled' | 'all') => void;
+  agendaFilter?: 'today' | 'scheduled' | 'unscheduled' | 'all';
+  onAgendaFilterChange?: (mode: 'today' | 'scheduled' | 'unscheduled' | 'all') => void;
 }
 
 const compareMyDayTasksChronological = (a: WCTask, b: WCTask) => {
@@ -97,12 +97,15 @@ export function MyDayView({
   agendaFilter,
   onAgendaFilterChange,
 }: MyDayViewProps) {
-  const [internalAgendaFilter, setInternalAgendaFilter] = useState<'today' | 'scheduled' | 'all'>('today');
+  const [internalAgendaFilter, setInternalAgendaFilter] = useState<'today' | 'scheduled' | 'unscheduled' | 'all'>('today');
   const effectiveAgendaFilter = agendaFilter ?? internalAgendaFilter;
-  const setAgendaView = (mode: 'today' | 'scheduled' | 'all') => {
+  const setAgendaView = (mode: 'today' | 'scheduled' | 'unscheduled' | 'all') => {
     setInternalAgendaFilter(mode);
     onAgendaFilterChange?.(mode);
   };
+  const [selectedUnschedWarnIds, setSelectedUnschedWarnIds] = useState<number[]>([]);
+  const [localWarnedMap, setLocalWarnedMap] = useState<Record<number, boolean>>({});
+  const [warnFeedbackMsg, setWarnFeedbackMsg] = useState<string | null>(null);
 
   const [completedExpanded, setCompletedExpanded] = useState(false);
   const [activeMenuTaskId, setActiveMenuTaskId] = useState<number | null>(null);
@@ -183,6 +186,8 @@ export function MyDayView({
 
   const activeTasks = todaysTasks.filter(t => !isDone(t.status)).sort(compareMyDayTasksChronological);
   const completedTasks = todaysTasks.filter(t => isDone(t.status));
+  const scheduledTodayTasks = activeTasks.filter(t => Boolean((t.scheduled_start_time || '').trim()));
+  const unscheduledTodayTasks = activeTasks.filter(t => !(t.scheduled_start_time || '').trim());
 
   // Deduplicated pool of all incomplete tasks assigned to the current user across all dates
   const myAssignedTasksPool = React.useMemo(() => {
@@ -204,11 +209,24 @@ export function MyDayView({
     [myAssignedTasksPool]
   );
 
+  const unscheduledPool = React.useMemo(() => {
+    const map = new Map<number, WCTask>();
+    const combined = [...(allTasks || []), ...(tasks || [])];
+    for (const t of combined) {
+      if (!t || t.id === undefined || t.id === null || isDone(t.status)) continue;
+      if ((t.scheduled_start_time || '').trim()) continue;
+      if (!isDirector && currentUserId && String(t.assigned_to_id) !== String(currentUserId)) continue;
+      if (!map.has(Number(t.id))) map.set(Number(t.id), t as WCTask);
+    }
+    return Array.from(map.values()).sort(compareMyDayTasksChronological);
+  }, [allTasks, tasks, isDirector, currentUserId]);
+
   const displayedActiveTasks = React.useMemo(() => {
     if (effectiveAgendaFilter === 'scheduled') return scheduledTasks;
+    if (effectiveAgendaFilter === 'unscheduled') return unscheduledPool;
     if (effectiveAgendaFilter === 'all') return myAssignedTasksPool;
-    return activeTasks;
-  }, [effectiveAgendaFilter, activeTasks, scheduledTasks, myAssignedTasksPool]);
+    return scheduledTodayTasks.length > 0 ? unscheduledTodayTasks : activeTasks;
+  }, [effectiveAgendaFilter, activeTasks, scheduledTodayTasks, unscheduledTodayTasks, scheduledTasks, unscheduledPool, myAssignedTasksPool]);
 
   const totalCount = todaysTasks.length + todaysMeetings.length;
   const doneCount = completedTasks.length + todaysMeetings.filter(m => m.status === 'completed').length;
@@ -557,15 +575,15 @@ export function MyDayView({
         )}
       </div>
 
-      {/* TODAY'S MEETINGS (Google Calendar-style cards with RSVP & Join actions) */}
-      {(todaysMeetings.length > 0 || tomorrowsMeetings.length > 0) && (
+      {/* TODAY'S CHRONOLOGICAL SCHEDULE (Meetings & Today's Scheduled Tasks merged in time order) */}
+      {(todaysMeetings.length > 0 || scheduledTodayTasks.length > 0 || tomorrowsMeetings.length > 0) && (
         <div className="space-y-2.5">
           <div className="flex items-center justify-between text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
             <span className="flex items-center gap-1.5">
               <Video size={13} className="text-accent-blue" />
               <span>
-                {todaysMeetings.length > 0 
-                  ? `Today's Meetings (${todaysMeetings.length})` 
+                {todaysMeetings.length > 0 || scheduledTodayTasks.length > 0
+                  ? `Today's Schedule (${todaysMeetings.length} Meetings · ${scheduledTodayTasks.length} Tasks)`
                   : `Tomorrow's Scheduled Meetings (${tomorrowsMeetings.length})`}
               </span>
             </span>
@@ -578,7 +596,79 @@ export function MyDayView({
           </div>
 
           <div className="space-y-2">
-            {(todaysMeetings.length > 0 ? todaysMeetings : tomorrowsMeetings).map(m => {
+            {(todaysMeetings.length > 0 || scheduledTodayTasks.length > 0
+              ? [
+                  ...todaysMeetings.map(m => ({ kind: 'meeting' as const, sortKey: (m.time || '09:00').slice(0, 5), meeting: m })),
+                  ...scheduledTodayTasks.map(t => ({ kind: 'task' as const, sortKey: (t.scheduled_start_time || '09:00').slice(0, 5), task: t })),
+                ].sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+              : tomorrowsMeetings.map(m => ({ kind: 'meeting' as const, sortKey: (m.time || '09:00').slice(0, 5), meeting: m }))
+            ).map(entry => {
+              if (entry.kind === 'task') {
+                const t = entry.task;
+                const pName = t.project_name || projects?.find(p => Number(p.id) === Number(t.project_id))?.name;
+                const displayTitle = stripTaskCodePrefix(t.title.replace(/^\[Issue\]\s*/i, ''));
+                const isCompleting = completingTaskIds.has(t.id);
+                const startT = (t.scheduled_start_time || '').slice(0, 5);
+                const endT = (t.scheduled_end_time || '').slice(0, 5);
+                return (
+                  <div
+                    key={`sched-task-${t.id}`}
+                    className={cn(
+                      'group relative flex items-center justify-between gap-3 p-3.5 rounded-2xl border bg-background-secondary border-border-subtle hover:border-accent-blue/50 shadow-xs transition-all',
+                      isCompleting && 'bg-accent-blue/10 border-accent-blue/40'
+                    )}
+                  >
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTimingTask(t);
+                          setTimingDate((t.scheduled_date || t.deadline || now).slice(0, 10));
+                          setTimingStart(startT || '10:00');
+                          setTimingEnd(endT || '11:00');
+                        }}
+                        title="Change task timing"
+                        className="px-2.5 py-1.5 rounded-xl bg-background-primary border border-border-subtle hover:border-accent-blue text-[11px] font-mono font-bold text-accent-blue shrink-0 cursor-pointer"
+                      >
+                        {startT}{endT ? ` – ${endT}` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleCheckTask(t.id)}
+                        className="text-text-secondary hover:text-accent-blue transition-colors cursor-pointer shrink-0"
+                        title="Mark completed"
+                      >
+                        {isCompleting ? (
+                          <span className="w-[18px] h-[18px] rounded-full bg-accent-blue text-white flex items-center justify-center">
+                            <Check size={12} strokeWidth={3} />
+                          </span>
+                        ) : (
+                          <Circle size={18} />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onOpenTaskPanel(t)}
+                        className="text-[13.5px] font-bold text-text-primary hover:text-accent-blue text-left truncate cursor-pointer"
+                      >
+                        {displayTitle}
+                      </button>
+                      <PriorityBadge p={(t as any).ceo_priority} />
+                      {pName && (
+                        <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-lg bg-accent-blue/10 text-accent-blue shrink-0">
+                          #{pName}
+                        </span>
+                      )}
+                      {t.priority && (
+                        <span className="text-[10px] font-semibold uppercase px-1.5 py-0.5 rounded bg-background-primary border border-border-subtle text-text-secondary shrink-0">
+                          {t.priority}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+              const m = entry.meeting;
               const isOwner = String(m.owner_id) === String(currentUserId) || m.owner_name === currentUserName;
               const myParticipant = m.participants?.find(p => String(p.user_id) === String(currentUserId));
               const myRsvpStatus = myParticipant?.status || (isOwner ? 'accepted' : 'pending');
@@ -904,6 +994,17 @@ export function MyDayView({
             </button>
             <button
               type="button"
+              onClick={() => setAgendaView('unscheduled')}
+              className={cn(
+                'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
+                effectiveAgendaFilter === 'unscheduled' ? 'bg-accent-red text-white shadow-2xs' : 'text-text-secondary hover:text-text-primary'
+              )}
+            >
+              <AlertCircle size={12} />
+              <span>Not Scheduled ({unscheduledPool.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setAgendaView('all')}
               className={cn(
                 'px-2.5 py-1 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors',
@@ -927,6 +1028,82 @@ export function MyDayView({
             </span>
           </div>
         </div>
+
+        {warnFeedbackMsg && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-500/35 text-xs text-amber-800 dark:text-amber-300 font-semibold normal-case">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertCircle size={13} className="text-accent-red shrink-0" />
+              {warnFeedbackMsg}
+            </span>
+            <button
+              type="button"
+              onClick={() => setWarnFeedbackMsg(null)}
+              className="text-[11px] font-bold opacity-70 hover:opacity-100 cursor-pointer px-1"
+              aria-label="Dismiss warning notice"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {effectiveAgendaFilter === 'unscheduled' && isDirector && displayedActiveTasks.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-accent-red/5 border border-accent-red/25 text-xs normal-case">
+            <label className="flex items-center gap-2 font-semibold text-text-primary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={displayedActiveTasks.every(t => selectedUnschedWarnIds.includes(Number(t.id)))}
+                onChange={() => {
+                  const allIds = displayedActiveTasks.map(t => Number(t.id)).filter(id => id > 0);
+                  const allSel = allIds.every(id => selectedUnschedWarnIds.includes(id));
+                  setSelectedUnschedWarnIds(allSel ? [] : allIds);
+                }}
+                className="accent-accent-red cursor-pointer"
+              />
+              <span>Select All Unscheduled ({displayedActiveTasks.length})</span>
+            </label>
+            <div className="flex items-center gap-2">
+              {selectedUnschedWarnIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const ids = [...selectedUnschedWarnIds];
+                    setLocalWarnedMap(prev => {
+                      const next = { ...prev };
+                      ids.forEach(id => { next[id] = true; });
+                      return next;
+                    });
+                    setWarnFeedbackMsg(`Warn sent for ${ids.length} selected ${ids.length === 1 ? 'task' : 'tasks'}. Assignee(s) notified.`);
+                    await workcenterService.bulkWarn(ids, true).catch(() => {});
+                    setSelectedUnschedWarnIds([]);
+                    onRefresh();
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-accent-red text-white text-[11px] font-bold hover:opacity-90 cursor-pointer inline-flex items-center gap-1"
+                >
+                  <AlertCircle size={12} /> Warn Selected ({selectedUnschedWarnIds.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={async () => {
+                  const allIds = displayedActiveTasks.map(t => Number(t.id)).filter(id => id > 0);
+                  if (!allIds.length) return;
+                  setLocalWarnedMap(prev => {
+                    const next = { ...prev };
+                    allIds.forEach(id => { next[id] = true; });
+                    return next;
+                  });
+                  setWarnFeedbackMsg(`Warn sent for all ${allIds.length} unscheduled ${allIds.length === 1 ? 'task' : 'tasks'}. Assignee(s) notified.`);
+                  await workcenterService.bulkWarn(allIds, true).catch(() => {});
+                  setSelectedUnschedWarnIds([]);
+                  onRefresh();
+                }}
+                className="px-2.5 py-1 rounded-lg border border-accent-red bg-background-primary text-accent-red hover:bg-accent-red hover:text-white text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+              >
+                <AlertCircle size={12} /> Warn All ({displayedActiveTasks.length})
+              </button>
+            </div>
+          </div>
+        )}
 
         {displayedActiveTasks.length === 0 ? (
           <div className="p-8 text-center bg-background-secondary/40 border border-dashed border-border-subtle rounded-2xl">
@@ -963,8 +1140,21 @@ export function MyDayView({
                     isCompleting && "bg-accent-blue/10 border-accent-blue/40 shadow-sm"
                   )}
                 >
-                  {/* Left: Time Block (matching Meeting card) + Checkbox + Title + Badges */}
+                  {/* Left: Optional CEO Warn Checkbox + Time Block (matching Meeting card) + Checkbox + Title + Badges */}
                   <div className="flex items-start gap-3 min-w-0 flex-1">
+                    {effectiveAgendaFilter === 'unscheduled' && isDirector && t.id > 0 && (
+                      <input
+                        type="checkbox"
+                        checked={selectedUnschedWarnIds.includes(Number(t.id))}
+                        onChange={() =>
+                          setSelectedUnschedWarnIds(prev =>
+                            prev.includes(Number(t.id)) ? prev.filter(x => x !== Number(t.id)) : [...prev, Number(t.id)]
+                          )
+                        }
+                        className="mt-2.5 shrink-0 accent-accent-red cursor-pointer"
+                        aria-label={`Select ${displayTitle}`}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -974,30 +1164,31 @@ export function MyDayView({
                         setTimingEnd((t.scheduled_end_time || '11:00').slice(0, 5));
                       }}
                       title="Update task scheduled day & timing"
-                      className="flex flex-col items-center justify-center w-14 py-1.5 px-1 rounded-xl bg-background-primary border border-border-subtle hover:border-accent-blue/50 text-center shrink-0 cursor-pointer transition-colors"
+                      className="flex items-center justify-center min-w-[84px] py-1.5 px-2 rounded-xl bg-background-primary border border-border-subtle hover:border-accent-blue/50 text-center shrink-0 cursor-pointer transition-colors"
                     >
-                      <span className="text-[11px] font-bold text-text-primary leading-tight">
-                        {t.scheduled_start_time ? t.scheduled_start_time.slice(0, 5) : 'Set'}
-                      </span>
-                      <span className="text-[9px] uppercase tracking-wider font-bold text-text-secondary">
-                        {t.scheduled_end_time ? t.scheduled_end_time.slice(0, 5) : 'Time'}
+                      <span className="text-[11px] font-mono font-bold text-accent-blue whitespace-nowrap">
+                        {t.scheduled_start_time
+                          ? `${t.scheduled_start_time.slice(0, 5)}${t.scheduled_end_time ? `–${t.scheduled_end_time.slice(0, 5)}` : ''}`
+                          : 'Set Time'}
                       </span>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleCheckTask(t.id)}
-                      className="mt-1 text-text-secondary hover:text-accent-blue transition-colors cursor-pointer shrink-0"
-                      title={isIssue ? "Resolve issue" : "Mark as completed"}
-                    >
-                      {isCompleting ? (
-                        <span className="w-[18px] h-[18px] rounded-full bg-accent-blue text-white flex items-center justify-center animate-in zoom-in-75 duration-150 shadow-xs">
-                          <Check size={12} strokeWidth={3} />
-                        </span>
-                      ) : (
-                        <Circle size={18} className="hover:text-accent-blue transition-colors" />
-                      )}
-                    </button>
+                    {isAssignedToMe && (
+                      <button
+                        type="button"
+                        onClick={() => handleCheckTask(t.id)}
+                        className="mt-1 text-text-secondary hover:text-accent-blue transition-colors cursor-pointer shrink-0"
+                        title={isIssue ? "Resolve issue" : "Mark as completed"}
+                      >
+                        {isCompleting ? (
+                          <span className="w-[18px] h-[18px] rounded-full bg-accent-blue text-white flex items-center justify-center animate-in zoom-in-75 duration-150 shadow-xs">
+                            <Check size={12} strokeWidth={3} />
+                          </span>
+                        ) : (
+                          <Circle size={18} className="hover:text-accent-blue transition-colors" />
+                        )}
+                      </button>
+                    )}
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1067,8 +1258,32 @@ export function MyDayView({
                     </div>
                   </div>
 
-                  {/* Right: 3-Dots Action Menu */}
-                  <div className="relative shrink-0">
+                  {/* Right: CEO Warn toggle on unscheduled + 3-Dots Action Menu */}
+                  <div className="relative shrink-0 flex items-center gap-1.5">
+                    {effectiveAgendaFilter === 'unscheduled' && isDirector && t.id > 0 && (() => {
+                      const warned = localWarnedMap[Number(t.id)] ?? Boolean((t as any).ceo_warned);
+                      return (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextWarn = !warned;
+                            setLocalWarnedMap(prev => ({ ...prev, [Number(t.id)]: nextWarn }));
+                            setWarnFeedbackMsg(nextWarn ? `Warn sent for "${displayTitle}". Assignee notified.` : `Warn cleared for "${displayTitle}".`);
+                            await workcenterService.updateTask(Number(t.id), { ceo_warned: nextWarn }).catch(() => {});
+                            onRefresh();
+                          }}
+                          className={cn(
+                            'px-2 py-1 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors',
+                            warned
+                              ? 'bg-accent-red text-white'
+                              : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300'
+                          )}
+                          title={warned ? 'Remove CEO warning' : 'Warn assignee to schedule & complete'}
+                        >
+                          <AlertCircle size={11} /> {warned ? 'Warned' : 'Warn'}
+                        </button>
+                      );
+                    })()}
                     <button
                       type="button"
                       onClick={() => setActiveMenuTaskId(activeMenuTaskId === t.id ? null : t.id)}

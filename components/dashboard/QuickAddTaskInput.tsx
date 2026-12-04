@@ -96,14 +96,46 @@ export function QuickAddTaskInput({
       }
       setTimeout(() => document.getElementById('global-quick-add-input')?.focus(), 50);
     };
+    const onClearSubtask = () => {
+      setSelectedParentTaskId(null);
+      setSelectedObjectiveId(null);
+    };
+    const onQuickAddPrefill = (e: Event) => {
+      const d = (e as CustomEvent).detail || {};
+      if (d.date) setDeadline(String(d.date).slice(0, 10));
+      if (d.start_time && d.end_time) {
+        setSelectedTimeSlot(`${String(d.start_time).slice(0, 5)} - ${String(d.end_time).slice(0, 5)}`);
+      }
+      if (d.assigneeId) setSelectedAssigneeId(Number(d.assigneeId));
+      setTimeout(() => document.getElementById('global-quick-add-input')?.focus(), 50);
+    };
     window.addEventListener('cos:create-subtask', onSubtask);
-    return () => window.removeEventListener('cos:create-subtask', onSubtask);
+    window.addEventListener('cos:clear-subtask', onClearSubtask);
+    window.addEventListener('cos:quick-add', onQuickAddPrefill);
+    return () => {
+      window.removeEventListener('cos:create-subtask', onSubtask);
+      window.removeEventListener('cos:clear-subtask', onClearSubtask);
+      window.removeEventListener('cos:quick-add', onQuickAddPrefill);
+    };
   }, []);
   const [nextAutoCode, setNextAutoCode] = useState<string>('');
   const [deadline, setDeadline] = useState<string>(today());
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('10:00 - 11:00');
   const [showTimePicker, setShowTimePicker] = useState(false);
+  const [liveBusyBlocks, setLiveBusyBlocks] = useState<Array<{ type: string; title: string; start_time: string; end_time: string }>>([]);
+
+  useEffect(() => {
+    if (!showTimePicker) return;
+    const targetDate = (deadline || today()).slice(0, 10);
+    const uid = selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
+    if (!uid) { setLiveBusyBlocks([]); return; }
+    const ctrl = new AbortController();
+    usersService.checkAvailability(uid, targetDate, '09:00', '00:00', undefined, ctrl.signal)
+      .then(res => setLiveBusyBlocks(res.busy_blocks || []))
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [showTimePicker, deadline, selectedAssigneeId, currentUserId]);
 
   // Department (##) state
   const [boardDepts, setBoardDepts] = useState<BoardDepartment[]>([]);
@@ -933,23 +965,24 @@ export function QuickAddTaskInput({
 
   const selectDeptObjectiveTarget = (dept: BoardDepartment, obj: ObjectiveNode) => {
     const objCode = obj.code || '';
-    const nextNum = obj.parent_id
-      ? `${objCode}.${obj.tasks.length + 1}`
-      : `${objCode}.${(obj.children.length ? obj.children.length : 0) + obj.tasks.length + 1}`;
     const prevAuto = nextAutoCode;
     setSelectedDeptId(dept.id);
     setSelectedObjectiveId(obj.id);
     setSelectedObjectiveCode(objCode);
     setSelectedParentTaskId(null);
-    setNextAutoCode(nextNum);
+    setNextAutoCode('');
 
     const codeTag = `##${dept.short_code || dept.name.replace(/\s+/g, '')}`;
     setText(prev => {
       let base = prev.trim();
+      if (prevAuto) {
+        const esc = prevAuto.replace(/\./g, '\\.');
+        base = base.replace(new RegExp(`(^|\\s)${esc}\\s*`), '$1').trim();
+      }
       if (!base.toLowerCase().includes(codeTag.toLowerCase())) {
         base = base ? `${codeTag} ${base}` : codeTag;
       }
-      return applyAutoCodeToText(base, nextNum, prevAuto);
+      return `${base} `;
     });
     setActiveTrigger(null);
     setTimeout(() => inputRef.current?.focus(), 50);
@@ -957,21 +990,24 @@ export function QuickAddTaskInput({
 
   const selectDeptTaskTarget = (dept: BoardDepartment, obj: ObjectiveNode, taskItem: LinkedTask) => {
     const taskCode = taskItem.code || '';
-    const nextSubNum = taskCode ? `${taskCode}.${(taskItem.subtasks?.length || 0) + 1}` : '';
     const prevAuto = nextAutoCode;
     setSelectedDeptId(dept.id);
     setSelectedObjectiveId(obj.id);
     setSelectedObjectiveCode(taskCode);
     setSelectedParentTaskId(taskItem.id);
-    setNextAutoCode(nextSubNum);
+    setNextAutoCode('');
 
     const codeTag = `##${dept.short_code || dept.name.replace(/\s+/g, '')}`;
     setText(prev => {
       let base = prev.trim();
+      if (prevAuto) {
+        const esc = prevAuto.replace(/\./g, '\\.');
+        base = base.replace(new RegExp(`(^|\\s)${esc}\\s*`), '$1').trim();
+      }
       if (!base.toLowerCase().includes(codeTag.toLowerCase())) {
         base = base ? `${codeTag} ${base}` : codeTag;
       }
-      return nextSubNum ? applyAutoCodeToText(base, nextSubNum, prevAuto) : `${base} `;
+      return `${base} `;
     });
     setActiveTrigger(null);
     setTimeout(() => inputRef.current?.focus(), 50);
@@ -1145,18 +1181,27 @@ export function QuickAddTaskInput({
       }
     }
 
-    // 1b. Detect typed project tag #ProjectName (single # only) if not explicitly set
+    // 1b. Detect typed project tag #ProjectName (full multi-word or single word, single # only) if not explicitly set
     if (!finalProjectId) {
       const textNoDoubleHash = text.replace(/##\S+/g, '');
-      const hashMatch = textNoDoubleHash.match(/#([^\s~@!]+)/);
-      if (hashMatch) {
-        const pQuery = hashMatch[1].toLowerCase().replace(/['"]/g, '');
-        const found = effectiveProjects.find(p => 
-          p.name.toLowerCase() === pQuery || 
-          p.name.toLowerCase().replace(/\s+/g, '') === pQuery ||
-          p.name.toLowerCase().startsWith(pQuery)
-        );
-        if (found) finalProjectId = Number(found.id);
+      const lowerNoDouble = textNoDoubleHash.toLowerCase();
+      const sortedProjects = [...effectiveProjects].sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0));
+      const fullProj = sortedProjects.find(
+        p => p.name && (lowerNoDouble.includes(`#${p.name.toLowerCase()}`) || lowerNoDouble.includes(`#"${p.name.toLowerCase()}"`))
+      );
+      if (fullProj) {
+        finalProjectId = Number(fullProj.id);
+      } else {
+        const hashMatch = textNoDoubleHash.match(/#([^\s~@!]+)/);
+        if (hashMatch) {
+          const pQuery = hashMatch[1].toLowerCase().replace(/['"]/g, '');
+          const found = effectiveProjects.find(p =>
+            p.name.toLowerCase() === pQuery ||
+            p.name.toLowerCase().replace(/\s+/g, '') === pQuery ||
+            p.name.toLowerCase().startsWith(pQuery)
+          );
+          if (found) finalProjectId = Number(found.id);
+        }
       }
     }
 
@@ -1199,14 +1244,31 @@ export function QuickAddTaskInput({
       }
     }
 
-    let strippedMentionsText = text;
+    let strippedTagsText = text;
     for (const u of [...effectiveTeammates].sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))) {
       if (!u.name) continue;
       const esc = u.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      strippedMentionsText = strippedMentionsText.replace(new RegExp(`@${esc}(?=\\s|$)`, 'gi'), '');
+      strippedTagsText = strippedTagsText.replace(new RegExp(`@"${esc}"(?=\\s|$)|@${esc}(?=\\s|$)`, 'gi'), '');
+    }
+    const projectNamesToStrip = Array.from(
+      new Set(
+        [selectedProject?.name, ...effectiveProjects.map(p => p.name)].filter((n): n is string => Boolean(n && n.trim()))
+      )
+    ).sort((a, b) => b.length - a.length);
+    for (const pName of projectNamesToStrip) {
+      const esc = pName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      strippedTagsText = strippedTagsText.replace(new RegExp(`#"${esc}"(?=\\s|$)|#${esc}(?=\\s|$)`, 'gi'), '');
+    }
+    if (nextAutoCode) {
+      const escAuto = nextAutoCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      strippedTagsText = strippedTagsText.replace(new RegExp(`(^|\\s)${escAuto}(?=\\s|$)`, 'g'), '$1');
+    }
+    if (selectedObjectiveCode) {
+      const escCode = selectedObjectiveCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      strippedTagsText = strippedTagsText.replace(new RegExp(`(^|\\s)${escCode}(?=\\s|$)`, 'g'), '$1');
     }
 
-    let cleanTitle = strippedMentionsText
+    let cleanTitle = strippedTagsText
       .replace(/##\S+/g, '')
       .replace(/#"[^"]+"/g, '')
       .replace(/#\S+/g, '')
@@ -1221,10 +1283,12 @@ export function QuickAddTaskInput({
 
     if (!cleanTitle) {
       if (selectedObjective) {
-        cleanTitle = nextAutoCode ? `${nextAutoCode} ${selectedObjective.obj.title}` : selectedObjective.obj.title;
+        cleanTitle = selectedObjective.obj.title;
       } else if (finalDeptId) {
         const dObj = boardDepts.find(d => d.id === finalDeptId);
         cleanTitle = `${dObj?.name || 'Department'} Task`;
+      } else if (selectedParentTask) {
+        cleanTitle = selectedParentTask.title;
       } else if (finalProjectId) {
         const pObj = effectiveProjects.find(p => Number(p.id) === finalProjectId);
         cleanTitle = `${pObj?.name || 'Project'} Task`;
@@ -1384,6 +1448,7 @@ export function QuickAddTaskInput({
       loadDepartmentBoard();
       onTaskCreated?.();
       if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('cos:clear-subtask'));
         window.dispatchEvent(new CustomEvent('task:created'));
         window.dispatchEvent(new CustomEvent('cos:changed'));
       }
@@ -1524,12 +1589,7 @@ export function QuickAddTaskInput({
                 title="Click to pick objective, target, task, or create new target under this department"
               >
                 <span className="font-mono">##{selectedDept.short_code || selectedDept.name}</span>
-                {selectedObjectiveCode && <span className="opacity-80">· {selectedObjectiveCode}</span>}
-                {nextAutoCode && (
-                  <span className="ml-0.5 px-1.5 py-0.2 rounded bg-indigo-500/20 font-mono text-[10.5px]">
-                    → {nextAutoCode}
-                  </span>
-                )}
+                {selectedObjective?.obj?.title && <span className="opacity-85 truncate">· {selectedObjective.obj.title}</span>}
               </button>
               <button
                 type="button"
@@ -1862,7 +1922,7 @@ export function QuickAddTaskInput({
             {showTimePicker && (
               <div 
                 className={cn(
-                  "absolute right-0 z-[9999] p-2 bg-background-secondary text-text-primary border border-border-subtle rounded-2xl shadow-2xl flex flex-col gap-1 w-56 max-w-[calc(100vw-2rem)] animate-in fade-in duration-100 max-h-72 overflow-y-auto",
+                  "absolute right-0 z-[9999] p-2 bg-background-secondary text-text-primary border border-border-subtle rounded-2xl shadow-2xl flex flex-col gap-1 w-64 max-w-[calc(100vw-2rem)] animate-in fade-in duration-100 max-h-80 overflow-y-auto",
                   dropUp ? "bottom-full mb-2 slide-in-from-bottom-2" : "top-full mt-1.5 slide-in-from-top-2"
                 )}
                 style={{ backgroundColor: 'var(--bg-secondary)', opacity: 1 }}
@@ -1871,7 +1931,7 @@ export function QuickAddTaskInput({
                   className="px-2.5 py-1 text-[10px] uppercase font-bold text-text-secondary border-b border-border-subtle mb-0.5 flex items-center justify-between rounded-lg"
                   style={{ backgroundColor: 'var(--surface-card)' }}
                 >
-                  <span>Schedule Timing</span>
+                  <span>Busy vs Free (9 AM – 12 AM)</span>
                   <span className="text-[9px] font-normal lowercase text-text-secondary/70">1 hr slots</span>
                 </div>
                 {[
@@ -1884,15 +1944,27 @@ export function QuickAddTaskInput({
                   '15:00 - 16:00',
                   '16:00 - 17:00',
                   '17:00 - 18:00',
+                  '18:00 - 19:00',
+                  '19:00 - 20:00',
+                  '20:00 - 21:00',
+                  '21:00 - 22:00',
+                  '22:00 - 23:00',
+                  '23:00 - 00:00',
                 ].map(slot => {
-                  const sH = parseHour(slot.split(':')[0]);
-                  const isOcc = isSlotOccupied(sH);
+                  const [sStr, eStr] = slot.split(' - ');
+                  const sH = parseHour(sStr);
+                  const eH = eStr === '00:00' ? 24 : parseHour(eStr);
+                  const liveMatch = liveBusyBlocks.find(b => {
+                    const bs = parseHour(b.start_time);
+                    const be = b.end_time === '00:00' || b.end_time === '24:00' ? 24 : parseHour(b.end_time);
+                    return sH < be && eH > bs;
+                  });
+                  const isOcc = Boolean(liveMatch) || isSlotOccupied(sH);
                   return (
                     <button
                       key={slot}
                       type="button"
                       onClick={async () => {
-                        const [sStr, eStr] = slot.split(' - ');
                         const targetDate = (deadline || today()).slice(0, 10);
                         const uid = selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
                         const chk = await checkSlotWithBackend(targetDate, sStr, eStr, uid);
@@ -1918,23 +1990,26 @@ export function QuickAddTaskInput({
                       }}
                       style={selectedTimeSlot === slot ? undefined : { backgroundColor: 'var(--surface-card)' }}
                       className={cn(
-                        'flex items-center justify-between px-3 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer',
+                        'flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer',
                         selectedTimeSlot === slot
                           ? 'bg-accent-blue text-white shadow-xs'
                           : isOcc
-                            ? 'bg-amber-500/10 border border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20'
-                            : 'bg-surface-card hover:bg-surface-hover text-text-primary border border-border-subtle hover:border-accent-blue/40'
+                            ? 'bg-accent-red/10 border border-accent-red/30 text-accent-red hover:bg-accent-red/20'
+                            : 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30'
                       )}
+                      title={liveMatch ? `Busy: ${liveMatch.title}` : isOcc ? 'Busy' : 'Free'}
                     >
-                      <span className="font-bold">{slot}</span>
-                      {isOcc && (
-                        <span className={cn(
-                          "text-[9px] uppercase font-bold px-1.5 py-0.5 rounded",
-                          selectedTimeSlot === slot ? "bg-white/20 text-white" : "bg-amber-500/20 text-amber-600 dark:text-amber-400"
-                        )}>
-                          Occupied
-                        </span>
-                      )}
+                      <span className="font-bold shrink-0">{slot}</span>
+                      <span className={cn(
+                        "text-[9.5px] font-bold px-1.5 py-0.5 rounded truncate max-w-[110px]",
+                        selectedTimeSlot === slot
+                          ? "bg-white/20 text-white"
+                          : isOcc
+                            ? "bg-accent-red/15 text-accent-red"
+                            : "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+                      )}>
+                        {isOcc ? (liveMatch?.title ? `Busy · ${liveMatch.title}` : 'Busy') : 'Free'}
+                      </span>
                     </button>
                   );
                 })}
