@@ -7,7 +7,7 @@ import { ObjectivesBoard } from '@/components/targets/ObjectivesBoard';
 import { ObjectiveTasks } from '@/components/targets/ObjectiveTasks';
 import { ObjectivePanel } from '@/components/SidePanel';
 import { CodeChip } from '@/components/timeline/CodeChip';
-import { stripTaskCodePrefix } from '@/components/targets/ui';
+import { stripTaskCodePrefix, formatDeptTaskCode } from '@/components/targets/ui';
 import { ExtendDeadlineDialog, ExtendResult } from '@/components/timeline/ExtendDeadlineDialog';
 import { TimelineList } from '@/components/timeline/TimelineList';
 import { UpdateComposer } from '@/components/timeline/DeadlineBadge';
@@ -3507,8 +3507,13 @@ function GroupedTaskFeed({
                                 </span>
                               </div>
                             )}
-                            <h4 title={stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))} className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-snug line-clamp-2 break-words">
-                              {stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}
+                            <h4 title={stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))} className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-snug line-clamp-2 break-words flex items-center gap-1.5 flex-wrap">
+                              {linkCode(taskLinksMap[String(task.id)]) && (
+                                <span className="font-mono text-[10.5px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
+                                  {formatDeptTaskCode(linkCode(taskLinksMap[String(task.id)]))}
+                                </span>
+                              )}
+                              <span>{stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}</span>
                             </h4>
                           </div>
                           {task.description && (
@@ -3742,8 +3747,13 @@ function GroupedTaskFeed({
                       <div className="flex flex-col lg:hidden gap-3.5">
                         {/* Title Block */}
                         <div className="min-w-0">
-                          <h4 className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-normal break-words">
-                            {stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}
+                          <h4 className="text-xs font-bold text-text-primary hover:text-accent-blue transition-colors leading-normal break-words flex items-center gap-1.5 flex-wrap">
+                            {linkCode(taskLinksMap[String(task.id)]) && (
+                              <span className="font-mono text-[10.5px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
+                                {formatDeptTaskCode(linkCode(taskLinksMap[String(task.id)]))}
+                              </span>
+                            )}
+                            <span>{stripTaskCodePrefix(task.title, linkCode(taskLinksMap[String(task.id)]))}</span>
                           </h4>
                           <div className="flex flex-wrap items-center gap-2 mt-1.5">
                             <TaskFeatureChips taskId={task.id} />

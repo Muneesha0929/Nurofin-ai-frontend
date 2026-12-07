@@ -45,7 +45,7 @@ import { departmentTargetsService, TaskLinkInfo } from '@/services/departmentTar
 import { prioritiesService } from '@/services/timeline';
 import { CodeChip } from '@/components/timeline/CodeChip';
 import { PriorityBadge } from '@/components/timeline/PriorityChip';
-import { formatPushedRange, stripTaskCodePrefix } from '@/components/targets/ui';
+import { formatPushedRange, stripTaskCodePrefix, formatDeptTaskCode } from '@/components/targets/ui';
 import {
   TimelineScheduleGrid,
   TimelineTaskItem,
@@ -59,7 +59,7 @@ import { CompleteTaskModal } from '@/components/CompleteTaskModal';
 export default function PlannerPage() {
   const { userProfile, searchQuery: globalSearchQuery } = useStore();
   const currentUserId = parseInt(userProfile.id || '0');
-  const isAdmin = ['super_admin', 'ceo'].includes(userProfile.role);
+  const isAdmin = ['super_admin', 'ceo'].includes((userProfile.role || '').toLowerCase());
 
   const [teammates, setTeammates] = useState<PlannerUser[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<number>(currentUserId);
@@ -758,26 +758,78 @@ export default function PlannerPage() {
   const handlePushTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedTaskId || !taskPushDate) return;
+    const prevTasks = tasks;
+    const prevAllTasks = allTasks;
+    const applyLocal = (list: Task[]) =>
+      list.map(t =>
+        String(t.id) === String(selectedTaskId)
+          ? {
+              ...t,
+              dueDate: taskPushDate,
+              scheduledDate: taskPushDate,
+              pushed_to_next_day: false,
+            }
+          : t
+      );
+    setTasks(applyLocal);
+    setAllTasks(applyLocal);
     try {
-      const task = tasks.find(t => t.id === selectedTaskId);
-      if (!task) return;
-      
-      if (task.source === 'issue') {
-        await issuesService.updateIssue(Number(selectedTaskId), { deadline: taskPushDate, scheduled_date: taskPushDate, pushed_to_next_day: true } as any);
-      } else {
-        await tasksService.updateTask(selectedTaskId, {
-          dueDate: taskPushDate,
-          scheduledDate: taskPushDate,
-          pushed_to_next_day: true
-        });
-      }
-      
+      await tasksService.updateTask(String(selectedTaskId), {
+        dueDate: taskPushDate,
+        scheduledDate: taskPushDate,
+        pushed_to_next_day: false,
+      });
+
       setTaskPushOpen(false);
       setSelectedTaskId(null);
-      loadTasks();
-      loadSchedule();
+      await loadTasks();
+      await loadSchedule();
     } catch (error) {
       console.error('Failed to push task:', error);
+      setTasks(prevTasks);
+      setAllTasks(prevAllTasks);
+      alert('Failed to push task to selected date. Please try again.');
+    }
+  };
+
+  const handlePushTaskToFlexibleOrUnscheduled = async (taskId: string, clearDate: boolean) => {
+    const task = tasks.find(t => String(t.id) === String(taskId))
+      || allTasks.find(t => String(t.id) === String(taskId));
+    if (!task) return;
+    if (Number(taskId) < 0) return;
+    const prevTasks = tasks;
+    const prevAllTasks = allTasks;
+    const keepDate = task.scheduledDate || (task.dueDate ? task.dueDate.slice(0, 10) : formatDateStr(selectedDate));
+    const applyLocal = (list: Task[]) =>
+      list.map(t =>
+        String(t.id) === String(taskId)
+          ? {
+              ...t,
+              scheduledDate: clearDate ? undefined : keepDate,
+              scheduledStartTime: undefined,
+              scheduledEndTime: undefined,
+              pushed_to_next_day: false,
+            }
+          : t
+      );
+    setTasks(applyLocal);
+    setAllTasks(applyLocal);
+    try {
+      await tasksService.updateTask(String(taskId), {
+        scheduledDate: clearDate ? null : keepDate,
+        scheduledStartTime: null,
+        scheduledEndTime: null,
+        pushed_to_next_day: false,
+      });
+      setTaskPushOpen(false);
+      setSelectedTaskId(null);
+      await loadTasks();
+      await loadSchedule();
+    } catch (error) {
+      console.error('Failed to move task to not scheduled:', error);
+      setTasks(prevTasks);
+      setAllTasks(prevAllTasks);
+      alert('Failed to move task to Not Scheduled. Please try again.');
     }
   };
 
@@ -1160,9 +1212,6 @@ export default function PlannerPage() {
         const done = t.status === 'completed' || t.status === 'done';
         if (statusMode === 'open' && done) return false;
         if (statusMode === 'completed' && !done) return false;
-        // Auto-pushed leftovers stay off the calendar until someone plans them again
-        // (Plan My Day clears the flag). They are listed in Plan My Day instead.
-        if (!done && t.pushed_to_next_day) return false;
 
         if (done) {
           if (t.actual_completion_date) {
@@ -1172,15 +1221,18 @@ export default function PlannerPage() {
         }
         const sched = (t.scheduledDate || '').slice(0, 10);
         const due = (t.dueDate || '').slice(0, 10);
-        return sched === dateStr || due === dateStr;
+        return (sched || due) === dateStr;
       })
       .map(t => {
+        const done = t.status === 'completed' || t.status === 'done';
+        const isPushedLeftover = !done && Boolean(t.pushed_to_next_day);
         let taskDate = t.scheduledDate || (t.dueDate ? t.dueDate.split('T')[0] : dateStr);
-        if ((t.status === 'completed' || t.status === 'done') && t.actual_completion_date) {
+        if (done && t.actual_completion_date) {
           taskDate = t.actual_completion_date.split('T')[0];
         }
         const link = taskLinksMap[String(t.id)];
-        const objectiveCode = link?.full_code || link?.objective_full_code || null;
+        const rawCode = link?.full_code || link?.objective_full_code || null;
+        const objectiveCode = rawCode ? formatDeptTaskCode(rawCode) : null;
         const projectName = t.projectName || (t.projectId ? projectNameById.get(String(t.projectId)) : null) || link?.project_name || null;
         const assigneeId = t.assignedTo?.id || t.assigneeId;
         const assigneeName = (t.assignedTo?.name && t.assignedTo.name !== 'Unassigned' ? t.assignedTo.name : null) || (assigneeId ? teammateNameById.get(String(assigneeId)) : null) || null;
@@ -1188,11 +1240,11 @@ export default function PlannerPage() {
         return {
           id: t.id,
           title: t.title,
-          cleanTitle: stripTaskCodePrefix(t.title, objectiveCode),
+          cleanTitle: stripTaskCodePrefix(t.title, rawCode),
           description: t.description,
           date: taskDate,
-          start_time: t.scheduledStartTime,
-          end_time: t.scheduledEndTime,
+          start_time: isPushedLeftover ? undefined : t.scheduledStartTime,
+          end_time: isPushedLeftover ? undefined : t.scheduledEndTime,
           assigned_to: assigneeId,
           assignee_name: assigneeName,
           objectiveCode,
@@ -2125,7 +2177,7 @@ export default function PlannerPage() {
               <span className="font-semibold text-amber-700 dark:text-amber-300">
                 {hiddenPushedTasks.length} pushed task{hiddenPushedTasks.length === 1 ? '' : 's'}
               </span>{' '}
-              from earlier days {hiddenPushedTasks.length === 1 ? 'is' : 'are'} hidden from the calendar until {viewTeamSchedule ? 'planned again' : 'you plan them again'}.
+              from earlier days {hiddenPushedTasks.length === 1 ? 'is' : 'are'} queued in <strong>Flexible / No Fixed Time Slot</strong> below until dragged to a time slot or planned.
             </span>
             {!viewTeamSchedule && (
               <a
@@ -2389,17 +2441,8 @@ export default function PlannerPage() {
                     return (
                       <div 
                         key={idx} 
-                        draggable={isTask && isOwnSchedule}
-                        onDragStart={(e) => {
-                          if (!isTask || !isOwnSchedule) return;
-                          e.dataTransfer.setData('application/json', JSON.stringify({
-                            id: evt.id,
-                            source: evt.source,
-                            title: evt.title,
-                          }));
-                          e.dataTransfer.effectAllowed = 'move';
-                        }}
-                        className={`${bgColor} ${textColor} backdrop-blur ${isCompact ? 'p-2' : 'p-4'} rounded-xl border ${borderColor} hover:shadow-md transition-all flex flex-col ${isCompact ? '' : 'sm:flex-row sm:items-center'} justify-between ${isCompact ? 'gap-1.5' : 'gap-4'} group ${isTask || evt.source === 'google_calendar' || evt.source === 'nurofin' ? 'cursor-pointer' : ''} ${isTask && isOwnSchedule ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                        draggable={false}
+                        className={`${bgColor} ${textColor} backdrop-blur ${isCompact ? 'p-2' : 'p-4'} rounded-xl border ${borderColor} hover:shadow-md transition-all flex flex-col ${isCompact ? '' : 'sm:flex-row sm:items-center'} justify-between ${isCompact ? 'gap-1.5' : 'gap-4'} group ${isTask || evt.source === 'google_calendar' || evt.source === 'nurofin' ? 'cursor-pointer' : ''}`}
                         onClick={() => {
                           if (isTask) {
                             const fullTask = allTasks.find(t => String(t.id) === String(evt.id));
@@ -2508,12 +2551,41 @@ export default function PlannerPage() {
                             </p>
                           )}
                         </div>
+                        {isCompact && evt.source === 'nurofin_task' && (isOwnSchedule || isAdmin) && evt.id && evt.status !== 'completed' && evt.status !== 'done' && (
+                          <div
+                            className="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              onClick={(e) => handleCompleteTask(e, evt.id)}
+                              className="p-1 hover:bg-accent-green/15 text-text-muted hover:text-accent-green rounded transition-colors"
+                              title="Mark as Complete"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedTaskId(String(evt.id));
+                                const tomorrow = new Date();
+                                tomorrow.setDate(tomorrow.getDate() + 1);
+                                setTaskPushDate(tomorrow.toISOString().split('T')[0]);
+                                setTaskPushOpen(true);
+                              }}
+                              className="text-[9px] font-bold text-accent-orange bg-accent-orange/10 hover:bg-accent-orange/20 px-1.5 py-0.5 rounded transition-colors"
+                            >
+                              Push
+                            </button>
+                          </div>
+                        )}
                         {!isCompact && (
                           <div className="shrink-0 flex items-center gap-3">
                             <span className="text-[10px] font-bold text-text-muted bg-background-secondary/50 px-2 py-1 rounded-md uppercase tracking-wider">
                               {evt.source === 'google_calendar' ? 'Event' : evt.type}
                             </span>
-                            {evt.source === 'nurofin_task' && isOwnSchedule && evt.id && evt.status !== 'completed' && (
+                            {evt.source === 'nurofin_task' && (isOwnSchedule || isAdmin) && evt.id && evt.status !== 'completed' && (
                               <button 
                                 onClick={(e) => handleCompleteTask(e, evt.id)}
                                 className="p-1.5 hover:bg-accent-green/10 text-text-muted hover:text-accent-green rounded-md transition-colors"
@@ -2522,11 +2594,11 @@ export default function PlannerPage() {
                                 <CheckCircle2 className="w-4 h-4" />
                               </button>
                             )}
-                            {evt.source === 'nurofin_task' && isOwnSchedule && evt.id && evt.status !== 'completed' && evt.status !== 'done' && (
+                            {evt.source === 'nurofin_task' && (isOwnSchedule || isAdmin) && evt.id && evt.status !== 'completed' && evt.status !== 'done' && (
                               <button 
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  setSelectedTaskId(evt.id);
+                                  setSelectedTaskId(String(evt.id));
                                   const tomorrow = new Date();
                                   tomorrow.setDate(tomorrow.getDate() + 1);
                                   setTaskPushDate(tomorrow.toISOString().split('T')[0]);
@@ -2537,7 +2609,7 @@ export default function PlannerPage() {
                                 Push
                               </button>
                             )}
-                            {evt.source === 'nurofin' && isOwnSchedule && evt.id && (
+                            {evt.source === 'nurofin' && (isOwnSchedule || isAdmin) && evt.id && (
                               <button onClick={() => handleDeleteEvent(evt.id)} className="text-text-muted hover:text-accent-orange transition-colors bg-surface-hover p-1.5 rounded-md opacity-0 group-hover:opacity-100 transform translate-x-2 group-hover:translate-x-0">
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -2589,31 +2661,7 @@ export default function PlannerPage() {
                             </div>
                           </div>
                           
-                          {/* Untimed / Flexible Tasks & Deadlines Row (so uncompleted tasks without fixed time slots are always visible to CEO) */}
-                          {todaysEvents.some(e => getEventHour(e) === null) && (
-                            <div
-                              className="grid border-b border-amber-500/30 bg-amber-500/5 py-3 px-1 rounded-lg mb-2"
-                              style={{ gridTemplateColumns: `4rem repeat(${teammates.length}, minmax(0, 1fr))` }}
-                            >
-                              <div className="font-mono text-amber-600 dark:text-amber-400 font-bold text-[10px] pt-1 text-right pr-2 uppercase">
-                                Anytime / Due
-                              </div>
-                              {teammates.map(tm => {
-                                const untimedTmEvents = todaysEvents.filter(e => {
-                                  if (getEventHour(e) !== null) return false;
-                                  const assignedId = e.source === 'nurofin_task' ? e.assigned_to : e.owner_id;
-                                  return String(assignedId) === String(tm.id);
-                                });
-                                return (
-                                  <div key={`untimed-${tm.id}`} className="px-0.5 space-y-1">
-                                    {untimedTmEvents.map((evt, idx) => renderEventCard(evt, idx, true))}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-
-                          {/* Hour Rows */}
+                          {/* Hour Rows (Daily view displays scheduled slots only; no drag-and-drop) */}
                           {dailyHours.map((hourNum) => {
                             const hourEvents = todaysEvents.filter(e => {
                               const startH = getEventHour(e);
@@ -2627,14 +2675,7 @@ export default function PlannerPage() {
                             return (
                               <div 
                                 key={hourNum} 
-                                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
-                                onDragEnter={() => setDragOverHour(hourNum as number)}
-                                onDragLeave={() => { if (dragOverHour === hourNum) setDragOverHour(null); }}
-                                onDrop={(e) => handleDropOnHour(hourNum as number, e)}
-                                className={cn(
-                                  "grid border-b border-border-subtle/40 py-4 last:border-0 hover:bg-surface-hover/30 transition-colors p-1 rounded-lg",
-                                  dragOverHour === hourNum && "bg-accent-blue/10 ring-1 ring-accent-blue"
-                                )} 
+                                className="grid border-b border-border-subtle/40 py-4 last:border-0 hover:bg-surface-hover/30 transition-colors p-1 rounded-lg"
                                 style={{ gridTemplateColumns: `4rem repeat(${teammates.length}, minmax(0, 1fr))` }}
                               >
                                 <div className="font-mono text-text-secondary font-bold text-sm pt-2 text-right pr-2">
@@ -2663,8 +2704,6 @@ export default function PlannerPage() {
                     );
                   }
 
-                  const untimedEvents = todaysEvents.filter(e => getEventHour(e) === null);
-
                   return (
                     <motion.div 
                       variants={containerVariants}
@@ -2672,20 +2711,6 @@ export default function PlannerPage() {
                       animate="show"
                       className="space-y-5"
                     >
-                          {untimedEvents.length > 0 && (
-                            <div className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                                  <Clock className="w-3.5 h-3.5" />
-                                  Flexible / No Fixed Time Slot ({untimedEvents.length})
-                                </span>
-                                <span className="text-[10px] text-text-secondary">Drag onto any time slot below</span>
-                              </div>
-                              <div className="space-y-2">
-                                {untimedEvents.map((evt, idx) => renderEventCard(evt, idx))}
-                              </div>
-                            </div>
-                          )}
                           {dailyHours.map((hourNum) => {
                             const hourEvents = todaysEvents.filter(e => {
                               const startH = getEventHour(e);
@@ -2701,14 +2726,7 @@ export default function PlannerPage() {
                               <motion.div 
                                 variants={itemVariants} 
                                 key={hourNum} 
-                                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }}
-                                onDragEnter={() => setDragOverHour(hourNum as number)}
-                                onDragLeave={() => { if (dragOverHour === hourNum) setDragOverHour(null); }}
-                                onDrop={(e) => handleDropOnHour(hourNum as number, e)}
-                                className={cn(
-                                  "flex gap-2 sm:gap-5 items-start text-xs border-b border-border-subtle/40 pb-3 sm:pb-4 last:border-0 last:pb-0 p-1.5 sm:p-2 rounded-xl transition-all",
-                                  dragOverHour === hourNum && "bg-accent-blue/10 ring-2 ring-accent-blue/40 ring-dashed"
-                                )}
+                                className="flex gap-2 sm:gap-5 items-start text-xs border-b border-border-subtle/40 pb-3 sm:pb-4 last:border-0 last:pb-0 p-1.5 sm:p-2 rounded-xl transition-all"
                               >
                                 <span className="font-mono text-text-secondary font-bold text-xs sm:text-sm w-14 sm:w-16 pt-1.5 sm:pt-2 shrink-0">{formatAmPm(hourNum as number)}</span>
                                 {hourEvents.length > 0 ? (
@@ -2717,7 +2735,7 @@ export default function PlannerPage() {
                                   </div>
                                 ) : (
                                   <div className="flex-1 border border-dashed border-border-subtle p-4 rounded-xl text-text-muted italic bg-background-primary/30 flex items-center justify-center opacity-50 text-xs font-medium relative group hover:opacity-100 hover:bg-surface-hover/50 transition-all">
-                                    Drop task here to reschedule, or click +
+                                    No scheduled task{isOwnSchedule ? ' — click + to schedule' : ''}
                                     {isOwnSchedule && (
                                       <button 
                                         onClick={() => {
@@ -2758,6 +2776,7 @@ export default function PlannerPage() {
                   const unscheduledWeekTasks: TimelineTaskItem[] = [];
                   const weekMeetings: TimelineMeetingItem[] = [];
                   const seenTaskIds = new Set<string>();
+                  const seenAnyTaskId = new Set<number>();
 
                   weekDays.forEach((dayName, idx) => {
                     const dayNum = weekDayNums[idx];
@@ -2783,6 +2802,7 @@ export default function PlannerPage() {
                         const tid = Number(ev.id);
                         if (!tid || seenTaskIds.has(`${tid}-${dayStr}`)) continue;
                         seenTaskIds.add(`${tid}-${dayStr}`);
+                        seenAnyTaskId.add(tid);
                         const item: TimelineTaskItem = {
                           id: tid,
                           title: ev.title,
@@ -2823,6 +2843,43 @@ export default function PlannerPage() {
                     }
                   });
 
+                  // Also surface dateless open tasks in the top Flexible / Unscheduled tray
+                  const datelessPool = (viewTeamSchedule && isAdmin ? allTasks : tasks);
+                  for (const t of datelessPool) {
+                    const tid = Number(t.id);
+                    if (!tid || seenAnyTaskId.has(tid)) continue;
+                    const done = t.status === 'completed' || t.status === 'done';
+                    if (done) continue;
+                    const sched = (t.scheduledDate || '').trim();
+                    const due = (t.dueDate || '').trim();
+                    if (sched || due) continue;
+                    const matchesUser = (viewTeamSchedule && isAdmin) || String(t.assignedTo?.id || t.assigneeId) === String(selectedUserId);
+                    if (!matchesUser) continue;
+                    seenAnyTaskId.add(tid);
+                    const link = taskLinksMap[String(t.id)];
+                    const rawCode = link?.full_code || link?.objective_full_code || null;
+                    const objectiveCode = rawCode ? formatDeptTaskCode(rawCode) : null;
+                    unscheduledWeekTasks.push({
+                      id: tid,
+                      title: t.title,
+                      cleanTitle: stripTaskCodePrefix(t.title, rawCode),
+                      status: t.status,
+                      priorityLabel: (t as any).ceo_priority || priorityByTaskId[tid] || null,
+                      code: objectiveCode,
+                      projectName: t.projectName || link?.project_name || null,
+                      assigneeId: t.assignedTo?.id ? Number(t.assignedTo.id) : (t.assigneeId ? Number(t.assigneeId) : null),
+                      assigneeName: t.assignedTo?.name && t.assignedTo.name !== 'Unassigned' ? t.assignedTo.name : null,
+                      scheduledDate: null,
+                      startTime: null,
+                      endTime: null,
+                      pushedToNextDay: Boolean(t.pushed_to_next_day),
+                      pushedFromDate: (t as any).pushed_from_date ?? null,
+                      pushedToDate: (t as any).pushed_to_date ?? null,
+                      extendedTime: t.extended_time ?? null,
+                      raw: t,
+                    });
+                  }
+
                   return (
                     <TimelineScheduleGrid
                       mode="week"
@@ -2834,18 +2891,104 @@ export default function PlannerPage() {
                       endHour={23}
                       canDrag={isOwnSchedule || isAdmin}
                       canQuickAdd={isOwnSchedule || isAdmin}
+                      onDropFlexible={(isOwnSchedule || isAdmin) ? (taskId => handlePushTaskToFlexibleOrUnscheduled(String(taskId), true)) : undefined}
                       onDropTask={async (taskId, targetDate, startTime, endTime) => {
+                        const existingTask = tasks.find(t => String(t.id) === String(taskId))
+                          || allTasks.find(t => String(t.id) === String(taskId));
+                        // Preserve multi-hour block duration if task previously spanned > 1h
+                        let resolvedEnd = endTime;
+                        if (existingTask?.scheduledStartTime && existingTask?.scheduledEndTime) {
+                          const prevStartH = parseInt(String(existingTask.scheduledStartTime).slice(0, 2), 10);
+                          const prevEndH = parseInt(String(existingTask.scheduledEndTime).slice(0, 2), 10);
+                          const newStartH = parseInt(startTime.slice(0, 2), 10);
+                          if (!Number.isNaN(prevStartH) && !Number.isNaN(prevEndH) && !Number.isNaN(newStartH)) {
+                            const dur = Math.max(1, Math.min(8, prevEndH - prevStartH || 1));
+                            const endH = newStartH + dur;
+                            resolvedEnd = endH >= 24 ? '00:00' : `${String(endH).padStart(2, '0')}:00`;
+                          }
+                        }
+
+                        const dropHour = parseInt(startTime.slice(0, 2), 10);
+                        if (!Number.isNaN(dropHour)) {
+                          const targetDayEvents = getEventsForDate(targetDate);
+                          const overlapping = targetDayEvents.filter(ev => {
+                            if (String(ev.id) === String(taskId)) return false;
+                            const sH = getEventHour(ev);
+                            const eH = getEventEndHour(ev);
+                            if (sH === null) return false;
+                            if (eH !== null && eH > sH) return dropHour >= sH && dropHour < eH;
+                            return sH === dropHour;
+                          });
+                          if (overlapping.length > 0) {
+                            const titles = overlapping.map(o => `"${o.title}"`).join(', ');
+                            setOverlapAlertMessage(`⚠️ Overlapping Schedule on ${targetDate}: ${titles} is already scheduled at ${formatAmPm(dropHour)}. "${existingTask?.title || 'Task'}" was moved here with an overlapping time.`);
+                          } else {
+                            setOverlapAlertMessage(null);
+                          }
+                        }
+
+                        const prevTasks = tasks;
+                        const prevAllTasks = allTasks;
+                        const applyLocal = (list: Task[]) =>
+                          list.map(t =>
+                            String(t.id) === String(taskId)
+                              ? {
+                                  ...t,
+                                  scheduledDate: targetDate,
+                                  scheduledStartTime: startTime,
+                                  scheduledEndTime: resolvedEnd,
+                                  pushed_to_next_day: false,
+                                }
+                              : t
+                          );
+                        setTasks(applyLocal);
+                        setAllTasks(applyLocal);
+
                         try {
                           await tasksService.updateTask(String(taskId), {
                             scheduledDate: targetDate,
                             scheduledStartTime: startTime,
-                            scheduledEndTime: endTime,
+                            scheduledEndTime: resolvedEnd,
+                            pushed_to_next_day: false,
                           });
                           await loadTasks();
                           await loadSchedule();
                         } catch (err) {
                           console.error('Failed to reschedule task:', err);
+                          setTasks(prevTasks);
+                          setAllTasks(prevAllTasks);
+                          alert('Failed to reschedule task. Please try again.');
                         }
+                      }}
+                      renderTaskExtraActions={(item) => {
+                        const isDone = item.status === 'completed' || item.status === 'done';
+                        if (isDone || !(isOwnSchedule || isAdmin)) return null;
+                        return (
+                          <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={(e) => handleCompleteTask(e, item.id)}
+                              className="p-1 hover:bg-accent-green/15 text-text-muted hover:text-accent-green rounded transition-colors"
+                              title="Mark as Complete"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedTaskId(String(item.id));
+                                const tomorrow = new Date();
+                                tomorrow.setDate(tomorrow.getDate() + 1);
+                                setTaskPushDate(tomorrow.toISOString().split('T')[0]);
+                                setTaskPushOpen(true);
+                              }}
+                              className="text-[9px] font-bold text-accent-orange bg-accent-orange/10 hover:bg-accent-orange/20 px-1.5 py-0.5 rounded transition-colors"
+                            >
+                              Push
+                            </button>
+                          </div>
+                        );
                       }}
                       onQuickAddSlot={(targetDate, startTime, endTime) => {
                         window.dispatchEvent(
@@ -3273,7 +3416,29 @@ export default function PlannerPage() {
               </h3>
               <form onSubmit={handlePushTask} className="space-y-4">
                 <div className="space-y-1.5">
-                  <label className="text-[10px] text-text-secondary font-bold uppercase tracking-wider">Select New Date</label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[10px] text-text-secondary font-bold uppercase tracking-wider">Push to Specific Date</label>
+                    <div className="flex items-center gap-2">
+                      {[
+                        { label: 'Tomorrow', days: 1 },
+                        { label: '+2 Days', days: 2 },
+                        { label: '+3 Days', days: 3 },
+                      ].map(opt => (
+                        <button
+                          key={opt.days}
+                          type="button"
+                          onClick={() => {
+                            const d = new Date();
+                            d.setDate(d.getDate() + opt.days);
+                            setTaskPushDate(formatDateStr(d));
+                          }}
+                          className="text-[10px] font-bold text-accent-orange hover:underline"
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <input
                     type="date"
                     required
@@ -3282,6 +3447,19 @@ export default function PlannerPage() {
                     className="w-full h-10 bg-background-primary border border-border-subtle rounded-lg px-3 text-sm text-text-primary focus:border-accent-orange transition-all"
                   />
                 </div>
+                {selectedTaskId && (
+                  <div className="space-y-2 pt-1">
+                    <div className="text-[10px] text-text-secondary font-bold uppercase tracking-wider">Or Move to Not Scheduled</div>
+                    <button
+                      type="button"
+                      onClick={() => handlePushTaskToFlexibleOrUnscheduled(selectedTaskId, true)}
+                      className="w-full px-3 py-2.5 rounded-lg border border-border-subtle bg-background-secondary/70 hover:bg-surface-hover text-text-primary font-bold text-[11px] transition-colors text-center"
+                    >
+                      Push to Not Scheduled
+                      <span className="block text-[9.5px] font-normal text-text-secondary">Clear scheduled date &amp; time slot</span>
+                    </button>
+                  </div>
+                )}
                 <div className="flex gap-2 justify-end mt-2 pt-4 border-t border-border-subtle">
                   <button
                     type="button"
@@ -3297,7 +3475,7 @@ export default function PlannerPage() {
                     type="submit"
                     className="px-6 h-10 bg-orange-500 hover:bg-orange-600 text-white font-bold rounded-lg shadow-md transition-all text-xs"
                   >
-                    Push Task
+                    Push to Selected Date
                   </button>
                 </div>
               </form>

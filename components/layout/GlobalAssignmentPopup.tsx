@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useStore } from '@/lib/store';
 import { issuesService } from '@/services/issues';
 import { usersService } from '@/services/users';
@@ -20,13 +20,17 @@ export default function GlobalAssignmentPopup() {
   const router = useRouter();
 
   const currentUserId = userProfile?.id ? String(userProfile.id) : '';
+  const pendingRef = useRef<Issue | null>(null);
+  pendingRef.current = pendingAssignment;
+  const submittingRef = useRef(false);
+  submittingRef.current = isSubmitting;
 
   const checkPendingAssignments = useCallback(async () => {
-    if (!currentUserId || isNaN(parseInt(currentUserId))) return;
+    if (!currentUserId || isNaN(parseInt(currentUserId)) || submittingRef.current) return;
     try {
       const { issues } = await issuesService.getIssues({ assigned_user_id: parseInt(currentUserId) });
       const pending = issues.find(i => (i as any).assignmentStatus === 'pending_acceptance' && String((i as any).assignedUserId || (i as any).assigned_user_id) === currentUserId);
-      if (pending && !pendingAssignment) {
+      if (pending && !pendingRef.current) {
         setPendingAssignment(pending);
       } else if (!pending) {
         setPendingAssignment(null);
@@ -34,7 +38,7 @@ export default function GlobalAssignmentPopup() {
     } catch (err) {
       console.error('Failed to fetch assignments', err);
     }
-  }, [currentUserId, pendingAssignment]);
+  }, [currentUserId]);
 
   useEffect(() => {
     checkPendingAssignments();
@@ -43,7 +47,8 @@ export default function GlobalAssignmentPopup() {
   }, [checkPendingAssignments]);
 
   const handleAssignmentAction = async (issue: Issue, action: 'accept' | 'decline') => {
-    if (!issue || !issue.id) return;
+    if (!issue || !issue.id || isSubmitting) return;
+    setIsSubmitting(true);
     try {
       if (action === 'accept') {
         await issuesService.acceptIssue(parseInt(issue.id));
@@ -60,6 +65,8 @@ export default function GlobalAssignmentPopup() {
       }
     } catch (err: any) {
       alert(err.message || 'Action failed');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -119,7 +126,10 @@ export default function GlobalAssignmentPopup() {
 
           {pendingAssignment && (
             <div className="bg-background-secondary p-4 rounded-lg border border-border-subtle my-2">
-              <h3 className="font-bold text-text-primary text-base mb-1">{pendingAssignment.title}</h3>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <h3 className="font-bold text-text-primary text-base">{pendingAssignment.title}</h3>
+                <span className="font-mono text-[11px] font-bold text-text-secondary shrink-0">#{pendingAssignment.id}</span>
+              </div>
               <p className="text-xs text-text-secondary line-clamp-2 mb-3">{pendingAssignment.description}</p>
               
               <div className="flex items-center gap-4 text-xs font-bold text-text-muted">
@@ -131,20 +141,23 @@ export default function GlobalAssignmentPopup() {
 
           <div className="flex flex-col sm:flex-row gap-3 pt-2">
             <button
+              disabled={isSubmitting}
               onClick={() => pendingAssignment && handleAssignmentAction(pendingAssignment, 'accept')}
-              className="flex-1 px-4 py-2.5 bg-accent-blue hover:bg-accent-blue-hover text-white text-sm font-bold rounded-md shadow-md transition-all flex items-center justify-center gap-2"
+              className="flex-1 px-4 py-2.5 bg-accent-blue hover:bg-accent-blue-hover text-white text-sm font-bold rounded-md shadow-md transition-all flex items-center justify-center gap-2 disabled:opacity-50"
             >
               <CheckCircle2 className="w-5 h-5" /> Accept Issue
             </button>
             <button
+              disabled={isSubmitting}
               onClick={openTransferModal}
-              className="flex-1 px-4 py-2.5 bg-background-primary border border-border-subtle hover:bg-background-secondary text-text-secondary hover:text-accent-blue text-sm font-bold rounded-md shadow-sm transition-all"
+              className="flex-1 px-4 py-2.5 bg-background-primary border border-border-subtle hover:bg-background-secondary text-text-secondary hover:text-accent-blue text-sm font-bold rounded-md shadow-sm transition-all disabled:opacity-50"
             >
               Transfer
             </button>
             <button
+              disabled={isSubmitting}
               onClick={() => pendingAssignment && handleAssignmentAction(pendingAssignment, 'decline')}
-              className="flex-1 px-4 py-2.5 bg-background-primary border border-border-subtle hover:bg-background-secondary text-text-secondary hover:text-accent-red text-sm font-bold rounded-md shadow-sm transition-all"
+              className="flex-1 px-4 py-2.5 bg-background-primary border border-border-subtle hover:bg-background-secondary text-text-secondary hover:text-accent-red text-sm font-bold rounded-md shadow-sm transition-all disabled:opacity-50"
             >
               Decline
             </button>

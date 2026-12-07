@@ -121,7 +121,7 @@ export function QuickAddTaskInput({
   const [nextAutoCode, setNextAutoCode] = useState<string>('');
   const [deadline, setDeadline] = useState<string>(today());
   const [showDatePicker, setShowDatePicker] = useState(false);
-  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('10:00 - 11:00');
+  const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
   const [showTimePicker, setShowTimePicker] = useState(false);
   const [liveBusyBlocks, setLiveBusyBlocks] = useState<Array<{ type: string; title: string; start_time: string; end_time: string }>>([]);
 
@@ -479,19 +479,20 @@ export function QuickAddTaskInput({
     return { occupied: false as const };
   };
 
-  // Auto-suggest next free hour slot on initial load or changes if selected slot is occupied (checked against DB too)
+  // If user chose an explicit time slot, check conflicts against DB and suggest alternatives
   useEffect(() => {
+    if (!selectedTimeSlot || !selectedTimeSlot.includes(' - ')) return;
     let alive = true;
     const targetDate = (deadline || today()).slice(0, 10);
     const uid = selectedAssigneeId || (currentUserId ? parseInt(currentUserId, 10) : undefined);
-    const [rawS, rawE] = (selectedTimeSlot || '10:00 - 11:00').split(' - ');
+    const [rawS, rawE] = selectedTimeSlot.split(' - ');
     const curStartH = parseHour(rawS || '10:00');
     const curEndH = parseHour(rawE || '') || curStartH + 1;
     const sStr = `${String(curStartH).padStart(2, '0')}:00`;
     const eStr = `${String(curEndH).padStart(2, '0')}:00`;
 
     if (isSlotOccupied(curStartH)) {
-      for (let h = 10; h < 22; h++) {
+      for (let h = 9; h < 22; h++) {
         if (!isSlotOccupied(h)) {
           const s = `${h.toString().padStart(2, '0')}:00`;
           const e = `${((h + 1) % 24).toString().padStart(2, '0')}:00`;
@@ -516,7 +517,7 @@ export function QuickAddTaskInput({
       return () => { alive = false; ctrl.abort(); };
     }
     return () => { alive = false; };
-  }, [allTasks, meetings, currentUserId, currentUserName, selectedAssigneeId, deadline]);
+  }, [selectedTimeSlot, allTasks, meetings, currentUserId, currentUserName, selectedAssigneeId, deadline]);
 
   // Selected object lookups
   const selectedProject = useMemo(() => {
@@ -919,12 +920,28 @@ export function QuickAddTaskInput({
     }
   };
 
+  const BARE_CODE_UPDATE_RE = /^\s*(\d+(?:\.\d+)+)\s+(?:done|complete|completed|finish|finished|start|started|in[\s-]?progress|active|block|blocked|hold|cancel|cancelled|waiting|note:|update:|comment:|\d+%|\+\d+[dwm]|to\s+\S+|→\s*\S+)/i;
+
   // Enter in the bar: a known code runs the command; anything else adds a task as before.
   const handleEnter = async () => {
-    if (!codePrefix || explorerInUse) { handleSubmit(); return; }
+    if (!codePrefix || explorerInUse) {
+      if (!selectedDeptId && BARE_CODE_UPDATE_RE.test(text)) {
+        setUpdError('Include a department prefix to run an update command (e.g. TECH-1.1.1.1 done) — task not created.');
+        return;
+      }
+      handleSubmit();
+      return;
+    }
     let r = codeState.resolved;
     if (!r) r = await codeState.ensure(); // Enter pressed before the 200 ms debounce finished
-    if (!r) { handleSubmit(); return; }
+    if (!r) {
+      if (BARE_CODE_UPDATE_RE.test(`${codePrefix.code} ${codePrefix.rest}`) || /^(?:done|complete|completed|start|blocked|note:|update:|\d+%|\+\d+[dwm])/i.test(codePrefix.rest.trim())) {
+        setUpdError(`Code "${codePrefix.code}" not found — task was not created.`);
+        return;
+      }
+      handleSubmit();
+      return;
+    }
     await submitUpdate(r, computeCmd(r, codePrefix.rest));
   };
 
@@ -1159,6 +1176,10 @@ export function QuickAddTaskInput({
 
   // Submit task creation (handles conflict checking & next available slot prompts)
   const handleSubmit = async (overrideStart?: string, overrideEnd?: string, overrideSlot?: string) => {
+    if (!overrideStart && !selectedDeptId && BARE_CODE_UPDATE_RE.test(text)) {
+      setUpdError('Include a department prefix to run an update command (e.g. TECH-1.1.1.1 done) — task not created.');
+      return;
+    }
     const isIssueMode = isIssue || text.includes('!');
 
     let finalProjectId: number | null = selectedProjectId;
@@ -1297,13 +1318,12 @@ export function QuickAddTaskInput({
       }
     }
 
-    const [defaultStart, defaultEnd] = selectedTimeSlot ? selectedTimeSlot.split(' - ') : ['10:00', '11:00'];
-    const startT = overrideStart || defaultStart || '10:00';
-    const endT = overrideEnd || defaultEnd || '11:00';
-    const currentSlot = overrideSlot || selectedTimeSlot || `${startT} - ${endT}`;
+    const hasExplicitSlot = Boolean(overrideStart || (selectedTimeSlot && selectedTimeSlot.includes(' - ')));
+    const [defaultStart, defaultEnd] = selectedTimeSlot && selectedTimeSlot.includes(' - ') ? selectedTimeSlot.split(' - ') : ['', ''];
+    const startT = overrideStart || defaultStart;
+    const endT = overrideEnd || defaultEnd;
+    const currentSlot = overrideSlot || selectedTimeSlot || (startT && endT ? `${startT} - ${endT}` : 'Not Set');
     const targetDate = (deadline || today()).slice(0, 10);
-    const startH = parseInt(startT.split(':')[0], 10);
-    const endH = parseInt(endT.split(':')[0], 10);
 
     let autoAssignedName = '';
 
@@ -1312,8 +1332,8 @@ export function QuickAddTaskInput({
       finalAssigneeId = currentUserId ? parseInt(currentUserId, 10) : undefined;
     }
 
-    // If no override provided, check the whole database + local cache for conflicts at this user/date/slot
-    if (!overrideStart) {
+    // Only check slot conflicts when the user chose a time slot
+    if (!overrideStart && hasExplicitSlot && startT && endT) {
       const chk = await checkSlotWithBackend(targetDate, startT, endT, finalAssigneeId);
       if (chk.occupied) {
         setConflictPrompt({
@@ -1393,9 +1413,9 @@ export function QuickAddTaskInput({
       const createdTask: any = await workcenterService.createTask({
         title: finalTitle,
         deadline: targetDate,
-        scheduled_date: targetDate,
-        scheduled_start_time: startT,
-        scheduled_end_time: endT,
+        scheduled_date: hasExplicitSlot ? targetDate : undefined,
+        scheduled_start_time: hasExplicitSlot && startT ? startT : undefined,
+        scheduled_end_time: hasExplicitSlot && endT ? endT : undefined,
         project_id: finalProjectId || undefined,
         parent_id: finalParentTaskId || undefined,
         assigned_to_id: finalAssigneeId,
@@ -1412,23 +1432,12 @@ export function QuickAddTaskInput({
       }
 
       if (autoAssignedName) {
-        setAutoAssignNotice(`⚠️ Issue auto-assigned to ${autoAssignedName} (Free at ${currentSlot})`);
+        setAutoAssignNotice(`⚠️ Issue auto-assigned to ${autoAssignedName} (${currentSlot})`);
         setTimeout(() => setAutoAssignNotice(null), 5000);
       }
 
-      // Automatically advance selectedTimeSlot for sequential quick adds to the next free slot!
-      const finalEndH = parseHour(endT.split(':')[0]) % 24;
-      let nextFreeH = finalEndH;
-      for (let offset = 0; offset < 24; offset++) {
-        const testH = (finalEndH + offset) % 24;
-        if (!checkOccupantSlot(testH, testH + 1, targetDate, finalAssigneeId).occupied) {
-          nextFreeH = testH;
-          break;
-        }
-      }
-      const advStart = `${nextFreeH.toString().padStart(2, '0')}:00`;
-      const advEnd = `${((nextFreeH + 1) % 24).toString().padStart(2, '0')}:00`;
-      setSelectedTimeSlot(`${advStart} - ${advEnd}`);
+      // Default back to Not Set (Unscheduled) unless the user picks a slot for the next task
+      setSelectedTimeSlot('');
 
       // Reset
       setText('');
@@ -1505,6 +1514,23 @@ export function QuickAddTaskInput({
       )}
       {toast && !updateMode && !activeTrigger && (
         <QuickToast message={toast.message} onUndo={toast.undo} onClose={() => setToast(null)} dropUp={dropUp} />
+      )}
+
+      {/* Bare-command / lookup error guard banner */}
+      {!updateMode && updError && !activeTrigger && (
+        <div className="mb-2.5 px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs font-semibold flex items-center justify-between gap-2 animate-in fade-in slide-in-from-top-1">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle size={14} className="shrink-0 text-rose-500" />
+            <span className="truncate">{updError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUpdError('')}
+            className="text-[10px] font-bold px-1.5 py-0.5 rounded hover:bg-rose-500/15 shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
       )}
 
       {/* Auto-assign Notification Toast */}
@@ -1911,12 +1937,14 @@ export function QuickAddTaskInput({
                 "inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-xl text-xs font-bold transition-all cursor-pointer shrink-0",
                 showTimePicker 
                   ? "bg-accent-blue text-white shadow-xs" 
-                  : "bg-surface-card hover:bg-surface-hover text-text-primary border border-border-subtle hover:border-accent-blue/50"
+                  : selectedTimeSlot
+                    ? "bg-surface-card hover:bg-surface-hover text-text-primary border border-border-subtle hover:border-accent-blue/50"
+                    : "bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30"
               )}
-              title="Select schedule time slot"
+              title="Select schedule time slot (defaults to Not Set / Unscheduled)"
             >
-              <Clock size={12} className={showTimePicker ? "text-white" : "text-accent-blue"} />
-              <span>{selectedTimeSlot}</span>
+              <Clock size={12} className={showTimePicker ? "text-white" : selectedTimeSlot ? "text-accent-blue" : "text-amber-600 dark:text-amber-400"} />
+              <span>{selectedTimeSlot || 'No Time (Unscheduled)'}</span>
             </button>
 
             {showTimePicker && (
@@ -1927,6 +1955,22 @@ export function QuickAddTaskInput({
                 )}
                 style={{ backgroundColor: 'var(--bg-secondary)', opacity: 1 }}
               >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedTimeSlot('');
+                    setShowTimePicker(false);
+                  }}
+                  className={cn(
+                    'flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer mb-0.5',
+                    !selectedTimeSlot
+                      ? 'bg-amber-500 text-white shadow-xs'
+                      : 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                  )}
+                >
+                  <span>Not Set (Unscheduled)</span>
+                  <span className="text-[9.5px] font-semibold opacity-90">Default</span>
+                </button>
                 <div 
                   className="px-2.5 py-1 text-[10px] uppercase font-bold text-text-secondary border-b border-border-subtle mb-0.5 flex items-center justify-between rounded-lg"
                   style={{ backgroundColor: 'var(--surface-card)' }}
