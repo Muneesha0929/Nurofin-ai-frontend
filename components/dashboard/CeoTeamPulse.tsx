@@ -266,9 +266,11 @@ export function CeoTeamPulse({
     for (const t of deptAndFilterTasks) {
       if (!visibleMemberSet.has(String(t.assigned_to_id || ''))) continue;
       const tDate = (t.scheduled_date || t.deadline || '').slice(0, 10);
+      // Auto-pushed leftovers stay off the time grid until the person plans them again.
+      if (!isDoneStatus(t.status) && t.pushed_to_next_day) continue;
       const isRelevant = isDoneStatus(t.status)
         ? dateSet.has(completionDayOf(t))
-        : (dateSet.has(tDate) || dateSet.has((t.pushed_from_date || '').slice(0, 10)) || (pulseMode === 'day' && !t.scheduled_start_time && !tDate));
+        : (dateSet.has(tDate) || (pulseMode === 'day' && !t.scheduled_start_time && !tDate));
       if (!isRelevant) continue;
 
       const link = taskLinksMap[String(t.id)];

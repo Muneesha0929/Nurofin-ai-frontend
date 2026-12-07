@@ -126,8 +126,15 @@ const formatTimeRange = (start?: string | null, end?: string | null) => {
 
 type LocalScheduleMap = Record<number, { date: string; start: string; end: string }>;
 
+// Auto-pushed and not planned again: its old day/slot is not a real plan.
+const isPushedUnplanned = (t: WCTask, local: LocalScheduleMap) =>
+  Boolean(t.pushed_to_next_day) && !local[Number(t.id)];
+
 function effectiveScheduleOf(t: WCTask, local: LocalScheduleMap) {
   const l = local[Number(t.id)];
+  if (isPushedUnplanned(t, local)) {
+    return { date: (t.deadline || '').slice(0, 10), scheduledDateOnly: '', start: '', end: '' };
+  }
   const date = (l?.date || t.scheduled_date || t.deadline || '').slice(0, 10);
   const scheduledDateOnly = (l?.date || t.scheduled_date || '').slice(0, 10);
   const start = l?.start ?? t.scheduled_start_time ?? '';
@@ -379,15 +386,19 @@ export function PlanMyDayModal({
   }, [createdTasksLocally, allAssignedTasks, overdueTasks, todayTasks, currentUserId, completedLocally, priorityRanks, priorityTasksById]);
 
   // Split into: 1) CEO Priority Tasks (P1, P2, P3)  2) Normal Assigned Tasks
-  const { priorityTasks, otherTasks } = useMemo(() => {
+  const { priorityTasks, otherTasks, pushedTasks } = useMemo(() => {
     const prios: Array<{ task: WCTask; meta: ReturnType<typeof getTaskPriorityMeta> }> = [];
     const others: Array<{ task: WCTask; meta: ReturnType<typeof getTaskPriorityMeta> }> = [];
+    const pushed: Array<{ task: WCTask; meta: ReturnType<typeof getTaskPriorityMeta> }> = [];
 
     for (const t of myPlanningPool) {
       const meta = getTaskPriorityMeta(t, priorityRanks, priorityTasksById);
       if (meta.isPrioritySection) prios.push({ task: t, meta });
+      else if (isPushedUnplanned(t, scheduledLocally)) pushed.push({ task: t, meta });
       else others.push({ task: t, meta });
     }
+    // Oldest leftovers first
+    pushed.sort((a, b) => String(a.task.pushed_from_date || a.task.deadline || '').localeCompare(String(b.task.pushed_from_date || b.task.deadline || '')));
 
     prios.sort((a, b) => {
       if (a.meta.rank !== b.meta.rank) return a.meta.rank - b.meta.rank;
@@ -396,7 +407,7 @@ export function PlanMyDayModal({
 
     others.sort((a, b) => compareChronological(a.task, b.task, scheduledLocally, priorityRanks, priorityTasksById));
 
-    return { priorityTasks: prios, otherTasks: others };
+    return { priorityTasks: prios, otherTasks: others, pushedTasks: pushed };
   }, [myPlanningPool, priorityRanks, priorityTasksById, scheduledLocally]);
 
   // CEO Priority Objectives/Sub-objectives that do not yet have any linked task in myPlanningPool
@@ -645,8 +656,8 @@ export function PlanMyDayModal({
 
     // Apply optimistically so the UI responds immediately with zero wait
     setScheduledLocally(prev => ({ ...prev, [Number(targetTask.id)]: { date: targetDate, start: slotStart, end: slotEnd } }));
-    setCreatedTasksLocally(prev => prev.map(x => Number(x.id) === Number(targetTask.id) ? { ...x, ...patchPayload } : x));
-    onTaskPatched?.(Number(targetTask.id), patchPayload);
+    setCreatedTasksLocally(prev => prev.map(x => Number(x.id) === Number(targetTask.id) ? { ...x, ...patchPayload, pushed_to_next_day: false } : x));
+    onTaskPatched?.(Number(targetTask.id), { ...patchPayload, pushed_to_next_day: false });
     setSchedulingTask(null);
     setBusyTaskId(targetTask.id);
 
@@ -860,6 +871,11 @@ export function PlanMyDayModal({
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold text-text-primary whitespace-normal break-words leading-snug">{t.title}</div>
             <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-0.5">
+              {isPushedUnplanned(t, scheduledLocally) && (
+                <span className="text-amber-700 dark:text-amber-300 font-medium">
+                  Pushed{t.pushed_from_date ? ` from ${formatDateBadge(String(t.pushed_from_date).slice(0, 10))}` : ''} — not planned yet
+                </span>
+              )}
               {meta.objectiveTitle && <span className="text-accent-blue font-medium whitespace-normal break-words">{meta.objectiveTitle}</span>}
               {t.project_name && <span>#{t.project_name}</span>}
               {!showChronologicalTimeProminent && (eff.scheduledDateOnly || t.deadline) && (
@@ -1373,6 +1389,21 @@ export function PlanMyDayModal({
                           </div>
                         ))}
                         {priorityTasks.map(({ task, meta }) => renderTaskRow(task, meta, false))}
+                      </div>
+                    </div>
+                  )}
+
+                  {pushedTasks.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-amber-700 dark:text-amber-300 px-1 pt-1">
+                        <CalendarClock size={11} />
+                        <span>Pushed from earlier days — not planned yet — {pushedTasks.length}</span>
+                      </div>
+                      <p className="text-[10.5px] text-text-secondary px-1 normal-case">
+                        These are hidden from the Operations Calendar. Give one a time slot to put it back on your day.
+                      </p>
+                      <div className="space-y-1.5">
+                        {pushedTasks.map(({ task, meta }) => renderTaskRow(task, meta, false))}
                       </div>
                     </div>
                   )}

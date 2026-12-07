@@ -1111,6 +1111,13 @@ export default function PlannerPage() {
     return { value: val, label };
   });
 
+  // Open tasks that were auto-pushed from an earlier day and not planned again.
+  const hiddenPushedTasks = (viewTeamSchedule ? allTasks : tasks).filter(t => {
+    const done = t.status === 'completed' || t.status === 'done';
+    if (done || !t.pushed_to_next_day) return false;
+    return viewTeamSchedule || String(t.assignedTo?.id || t.assigneeId) === String(selectedUserId);
+  });
+
   const getEventsForDate = (dateStr: string, statusOverride?: 'all' | 'open' | 'completed') => {
     const effectiveViewTeam = viewTeamSchedule;
     const statusMode = statusOverride ?? calendarStatusFilter;
@@ -1153,6 +1160,9 @@ export default function PlannerPage() {
         const done = t.status === 'completed' || t.status === 'done';
         if (statusMode === 'open' && done) return false;
         if (statusMode === 'completed' && !done) return false;
+        // Auto-pushed leftovers stay off the calendar until someone plans them again
+        // (Plan My Day clears the flag). They are listed in Plan My Day instead.
+        if (!done && t.pushed_to_next_day) return false;
 
         if (done) {
           if (t.actual_completion_date) {
@@ -2108,6 +2118,25 @@ export default function PlannerPage() {
             </div>
           )}
         </AnimatePresence>
+
+        {hiddenPushedTasks.length > 0 && (
+          <div className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 text-xs normal-case">
+            <span className="text-text-secondary">
+              <span className="font-semibold text-amber-700 dark:text-amber-300">
+                {hiddenPushedTasks.length} pushed task{hiddenPushedTasks.length === 1 ? '' : 's'}
+              </span>{' '}
+              from earlier days {hiddenPushedTasks.length === 1 ? 'is' : 'are'} hidden from the calendar until {viewTeamSchedule ? 'planned again' : 'you plan them again'}.
+            </span>
+            {!viewTeamSchedule && (
+              <a
+                href="/dashboard?plan=1"
+                className="shrink-0 px-3 py-1 rounded-lg bg-accent-blue hover:bg-accent-blue-hover text-white font-semibold"
+              >
+                Plan them in Plan My Day
+              </a>
+            )}
+          </div>
+        )}
 
         {/* Views */}
         <div className="flex flex-col relative z-0">

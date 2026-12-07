@@ -948,6 +948,18 @@ export default function DashboardPage() {
     return out;
   }, [ceoPriorities, isDirector, me, allFlattenedTasks]);
 
+  // Opened from the Operations Calendar's "pushed tasks" banner (/dashboard?plan=1)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('plan') === '1') {
+      setPlanMyDayOpen(true);
+      params.delete('plan');
+      const q = params.toString();
+      window.history.replaceState(null, '', window.location.pathname + (q ? `?${q}` : ''));
+    }
+  }, []);
+
   // Daily once-per-day automatic "Plan Your Day Today" popup
   useEffect(() => {
     if (!me || typeof window === 'undefined') return;
