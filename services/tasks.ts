@@ -103,7 +103,15 @@ export const tasksService = {
     };
   },
   
-  updateTask: async (id: number | string, task: Partial<Task>): Promise<Task> => {
+  updateTask: async (
+    id: number | string,
+    task: Partial<Omit<Task, 'dueDate' | 'scheduledDate' | 'scheduledStartTime' | 'scheduledEndTime'>> & {
+      dueDate?: string | null;
+      scheduledDate?: string | null;
+      scheduledStartTime?: string | null;
+      scheduledEndTime?: string | null;
+    }
+  ): Promise<Task> => {
     const payload = {
       title: task.title,
       description: task.description,

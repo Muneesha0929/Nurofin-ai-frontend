@@ -270,6 +270,7 @@ export interface UpdateTaskPayload {
   estimated_hours?: number;
   assigned_to_id?: number;
   reviewer_id?: number;
+  project_id?: number | null;
   progress?: number;
   actual_completion_date?: string | null;
   extended_time?: number;

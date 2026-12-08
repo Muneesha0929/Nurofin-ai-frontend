@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import { Clock, Plus, CheckCircle2, AlertTriangle, Video } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Clock, Plus, CheckCircle2, AlertTriangle, Video, ChevronDown, ChevronRight, GripVertical } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { PriorityBadge } from '@/components/timeline/PriorityChip';
 import { formatPushedRange } from '@/components/targets/ui';
@@ -64,6 +64,7 @@ interface TimelineScheduleGridProps {
   startHour?: number;
   endHour?: number;
   onDropTask?: (taskId: number, targetDate: string, startTime: string, endTime: string, targetAssigneeId?: number) => void;
+  onDropFlexible?: (taskId: number) => void;
   onQuickAddSlot?: (targetDate: string, startTime: string, endTime: string, targetAssigneeId?: number) => void;
   onTaskClick?: (task: TimelineTaskItem) => void;
   onMeetingClick?: (meeting: TimelineMeetingItem) => void;
@@ -111,6 +112,7 @@ export function TimelineScheduleGrid({
   startHour = 9,
   endHour = 23,
   onDropTask,
+  onDropFlexible,
   onQuickAddSlot,
   onTaskClick,
   onMeetingClick,
@@ -120,25 +122,61 @@ export function TimelineScheduleGrid({
   onToggleUnscheduledSelect,
 }: TimelineScheduleGridProps) {
   const [dragOverCell, setDragOverCell] = useState<string | null>(null);
+  const [dragOverFlexible, setDragOverFlexible] = useState(false);
+  const [draggingTaskId, setDraggingTaskId] = useState<number | null>(null);
+  const [unscheduledExpanded, setUnscheduledExpanded] = useState(false);
+  const draggingTaskIdRef = useRef<number | null>(null);
   const hours = Array.from({ length: endHour - startHour + 1 }, (_, i) => startHour + i);
+
+  const getDraggedTaskId = (e: React.DragEvent): number | null => {
+    const rawId = e.dataTransfer.getData('application/nurofin-task-id') || e.dataTransfer.getData('text/plain');
+    const parsed = rawId ? Number(rawId) : draggingTaskIdRef.current;
+    if (!parsed || Number.isNaN(parsed)) return null;
+    return parsed;
+  };
 
   const handleDragStart = (e: React.DragEvent, taskId: number) => {
     if (!canDrag) return;
+    draggingTaskIdRef.current = taskId;
+    setDraggingTaskId(taskId);
     e.dataTransfer.setData('text/plain', String(taskId));
     e.dataTransfer.setData('application/nurofin-task-id', String(taskId));
     e.dataTransfer.effectAllowed = 'move';
   };
 
+  const handleDragEnd = () => {
+    draggingTaskIdRef.current = null;
+    setDraggingTaskId(null);
+    setDragOverCell(null);
+    setDragOverFlexible(false);
+  };
+
   const handleCellDrop = (e: React.DragEvent, col: TimelineColumn, hourNum: number) => {
     e.preventDefault();
+    e.stopPropagation();
     setDragOverCell(null);
+    setDragOverFlexible(false);
+    setDraggingTaskId(null);
     if (!canDrag || !onDropTask) return;
-    const rawId = e.dataTransfer.getData('application/nurofin-task-id') || e.dataTransfer.getData('text/plain');
-    const taskId = Number(rawId);
-    if (!taskId || Number.isNaN(taskId)) return;
+    const taskId = getDraggedTaskId(e);
+    draggingTaskIdRef.current = null;
+    if (!taskId) return;
     const targetDate = mode === 'week' ? (col.dateStr || activeDate || '') : (activeDate || col.dateStr || '');
     if (!targetDate) return;
     onDropTask(taskId, targetDate, padHHMM(hourNum), padHHMM(hourNum + 1), col.assigneeId);
+  };
+
+  const handleFlexibleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragOverFlexible(false);
+    setDragOverCell(null);
+    setDraggingTaskId(null);
+    if (!canDrag || !onDropFlexible) return;
+    const taskId = getDraggedTaskId(e);
+    draggingTaskIdRef.current = null;
+    if (!taskId) return;
+    onDropFlexible(taskId);
   };
 
   const renderCard = (t: TimelineTaskItem) => {
@@ -161,10 +199,12 @@ export function TimelineScheduleGrid({
         key={`tl-task-${t.id}`}
         draggable={canDrag}
         onDragStart={e => handleDragStart(e, t.id)}
+        onDragEnd={handleDragEnd}
         onClick={() => onTaskClick?.(t)}
         className={cn(
           'group relative rounded-xl border p-2.5 text-left transition-all cursor-pointer select-none shadow-2xs hover:shadow-md backdrop-blur',
           canDrag && 'cursor-grab active:cursor-grabbing',
+          draggingTaskId === t.id && 'opacity-50 scale-[0.98]',
           cardStyle
         )}
       >
@@ -251,32 +291,106 @@ export function TimelineScheduleGrid({
 
   return (
     <div className="bg-surface-card border border-border-subtle rounded-2xl p-3 sm:p-5 shadow-md space-y-4">
-      {/* Unscheduled / Flexible Tasks Strip */}
-      {unscheduledTasks.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/[0.05] p-3.5 space-y-2.5">
+      {/* Unscheduled / Not-Scheduled Tasks Drawer (collapsed cleanly by default; accepts drops anytime) */}
+      {(unscheduledTasks.length > 0 || (canDrag && Boolean(onDropFlexible))) && (
+        <div
+          onDragEnter={e => {
+            if (!canDrag || !onDropFlexible) return;
+            e.preventDefault();
+            setDragOverFlexible(true);
+          }}
+          onDragOver={e => {
+            if (!canDrag || !onDropFlexible) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (!dragOverFlexible) setDragOverFlexible(true);
+          }}
+          onDragLeave={e => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+              setDragOverFlexible(false);
+            }
+          }}
+          onDrop={handleFlexibleDrop}
+          className={cn(
+            'rounded-xl border border-amber-500/30 bg-amber-500/[0.04] px-3.5 py-2.5 space-y-2 transition-all',
+            dragOverFlexible && 'ring-2 ring-amber-500/60 bg-amber-500/[0.12]'
+          )}
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
-              <Clock size={12} /> Flexible / No Fixed Time Slot ({unscheduledTasks.length})
-              <span className="font-normal normal-case text-text-secondary text-[11px]">· Drag onto any time slot below</span>
+            <button
+              type="button"
+              onClick={() => unscheduledTasks.length > 0 && setUnscheduledExpanded(prev => !prev)}
+              className="text-[11px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 flex items-center gap-1.5 cursor-pointer"
+            >
+              {unscheduledTasks.length > 0 && (unscheduledExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
+              <Clock size={12} />
+              <span>Not Scheduled ({unscheduledTasks.length})</span>
+              <span className="font-normal normal-case text-text-secondary text-[11px] ml-1">
+                {canDrag && onDropFlexible
+                  ? '· Drop scheduled tasks here, or expand to drag onto a day & hour'
+                  : '· Expand to view & schedule'}
+              </span>
+            </button>
+            <div className="flex items-center gap-2">
+              {unscheduledHeaderActions}
+              {unscheduledTasks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setUnscheduledExpanded(prev => !prev)}
+                  className="text-[11px] font-semibold px-2.5 py-1 rounded-lg border border-amber-500/30 bg-background-primary hover:bg-amber-500/10 text-amber-700 dark:text-amber-300 cursor-pointer transition-colors"
+                >
+                  {unscheduledExpanded ? 'Hide List' : `Show List (${unscheduledTasks.length})`}
+                </button>
+              )}
             </div>
-            {unscheduledHeaderActions}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
-            {unscheduledTasks.map(t => (
-              <div key={`unsched-${t.id}`} className="flex items-start gap-2">
-                {onToggleUnscheduledSelect && (
-                  <input
-                    type="checkbox"
-                    checked={Boolean(selectedUnscheduledIds?.includes(t.id))}
-                    onChange={() => onToggleUnscheduledSelect(t.id)}
-                    className="mt-3 shrink-0 cursor-pointer accent-accent-red"
-                    aria-label={`Select ${t.cleanTitle || t.title}`}
-                  />
-                )}
-                <div className="flex-1 min-w-0">{renderCard(t)}</div>
-              </div>
-            ))}
-          </div>
+          {unscheduledExpanded && unscheduledTasks.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-1 pt-1 border-t border-amber-500/20">
+              {unscheduledTasks.map(t => (
+                <div
+                  key={`unsched-${t.id}`}
+                  draggable={canDrag}
+                  onDragStart={e => handleDragStart(e, t.id)}
+                  onDragEnd={handleDragEnd}
+                  onClick={() => onTaskClick?.(t)}
+                  className={cn(
+                    'group flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue/50 text-xs transition-all cursor-pointer select-none',
+                    canDrag && 'cursor-grab active:cursor-grabbing',
+                    draggingTaskId === t.id && 'opacity-50'
+                  )}
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    {onToggleUnscheduledSelect && (
+                      <input
+                        type="checkbox"
+                        checked={Boolean(selectedUnscheduledIds?.includes(t.id))}
+                        onClick={e => e.stopPropagation()}
+                        onChange={() => onToggleUnscheduledSelect(t.id)}
+                        className="shrink-0 cursor-pointer accent-accent-red"
+                        aria-label={`Select ${t.cleanTitle || t.title}`}
+                      />
+                    )}
+                    {canDrag && <GripVertical size={12} className="text-text-muted shrink-0" />}
+                    {t.priorityLabel && <PriorityBadge p={t.priorityLabel} />}
+                    {t.code && (
+                      <span className="font-mono text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 shrink-0">
+                        {t.code}
+                      </span>
+                    )}
+                    <span className="font-semibold text-text-primary truncate">{t.cleanTitle || t.title}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
+                    {t.projectName && (
+                      <span className="text-[9.5px] px-1.5 py-0.2 rounded bg-background-secondary border border-border-subtle text-text-secondary truncate max-w-[90px]">
+                        {t.projectName}
+                      </span>
+                    )}
+                    {renderTaskExtraActions?.(t)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -376,18 +490,25 @@ export function TimelineScheduleGrid({
                 return (
                   <div
                     key={cellKey}
+                    onDragEnter={e => {
+                      if (!canDrag) return;
+                      e.preventDefault();
+                      if (!isOver) setDragOverCell(cellKey);
+                    }}
                     onDragOver={e => {
                       if (!canDrag) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
                       if (!isOver) setDragOverCell(cellKey);
                     }}
-                    onDragLeave={() => {
-                      if (dragOverCell === cellKey) setDragOverCell(null);
+                    onDragLeave={e => {
+                      if (!e.currentTarget.contains(e.relatedTarget as Node) && dragOverCell === cellKey) {
+                        setDragOverCell(null);
+                      }
                     }}
                     onDrop={e => handleCellDrop(e, col, hourNum)}
                     className={cn(
-                      'group/cell relative min-h-[54px] space-y-2 rounded-xl transition-all',
+                      'group/cell relative min-h-[60px] space-y-2 rounded-xl transition-all',
                       isOver && 'bg-accent-blue/10 ring-2 ring-accent-blue/40 ring-dashed p-1.5'
                     )}
                   >

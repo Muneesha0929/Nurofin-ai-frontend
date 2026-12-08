@@ -18,17 +18,30 @@ import {
   Maximize2,
   Minimize2,
   ArrowLeft,
+  Building2,
+  Target,
+  Pencil,
+  Send,
+  FolderKanban,
+  User,
+  MessageSquare,
+  CheckCircle2,
+  CalendarOff,
+  ArrowRight,
 } from 'lucide-react';
 import { cn } from '@/utils/cn';
-import { WCTask, workcenterService } from '@/services/workcenter';
+import { WCTask, TaskComment, workcenterService } from '@/services/workcenter';
 import { issuesService } from '@/services/issues';
-import { departmentTargetsService } from '@/services/departmentTargets';
+import { tasksService } from '@/services/tasks';
+import { projectsService } from '@/services/projects';
+import { departmentTargetsService, TaskLinkInfo } from '@/services/departmentTargets';
 import { usersService, UserAvailabilityResponse } from '@/services/users';
 import { plannerService, ScheduleEvent } from '@/services/planner';
-import type { PriorityItem } from '@/services/timeline';
+import { timelineService, type PriorityItem } from '@/services/timeline';
 import { useStore } from '@/lib/store';
 import { canSetPriority } from '@/components/timeline/PriorityChip';
-import { Meeting } from '@/types';
+import { formatPushedRange, formatDeptTaskCode, stripTaskCodePrefix } from '@/components/targets/ui';
+import { Meeting, Project } from '@/types';
 import { today, isoDay } from './Widgets';
 import { CompleteTaskModal } from '@/components/CompleteTaskModal';
 
@@ -220,6 +233,37 @@ export function PlanMyDayModal({
   const [confirmCloseWarning, setConfirmCloseWarning] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [remindedIds, setRemindedIds] = useState<Set<number>>(new Set());
+  const [taskLinksMap, setTaskLinksMap] = useState<Record<string, TaskLinkInfo>>({});
+  const [teammatesList, setTeammatesList] = useState<Array<{ id: number; name: string }>>([]);
+  const [projectsList, setProjectsList] = useState<Project[]>([]);
+  const [patchedTasksLocally, setPatchedTasksLocally] = useState<Record<number, Partial<WCTask>>>({});
+
+  // Full Task Detail & Edit state inside Plan My Day
+  const [detailTask, setDetailTask] = useState<WCTask | null>(null);
+  const [detailEditing, setDetailEditing] = useState(false);
+  const [detailComments, setDetailComments] = useState<TaskComment[]>([]);
+  const [loadingDetailComments, setLoadingDetailComments] = useState(false);
+  const [newFollowup, setNewFollowup] = useState('');
+  const [postingFollowup, setPostingFollowup] = useState(false);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editStatus, setEditStatus] = useState('todo');
+  const [editPriority, setEditPriority] = useState('medium');
+  const [editCeoPriority, setEditCeoPriority] = useState<string>('');
+  const [editAssigneeId, setEditAssigneeId] = useState<string>('');
+  const [editProjectId, setEditProjectId] = useState<string>('');
+  const [editDeadline, setEditDeadline] = useState<string>('');
+  const [editDeadlineReason, setEditDeadlineReason] = useState<string>('');
+  const [editScheduledDate, setEditScheduledDate] = useState<string>('');
+  const [editStartTime, setEditStartTime] = useState<string>('');
+  const [editEndTime, setEditEndTime] = useState<string>('');
+  const [savingDetail, setSavingDetail] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Inline Push Task state inside Plan My Day
+  const [pushingTask, setPushingTask] = useState<WCTask | null>(null);
+  const [pushDate, setPushDate] = useState('');
+  const [pushBusy, setPushBusy] = useState(false);
 
   // Draggable + Resizable dialog state so full task titles are always easy to read
   const [dragPos, setDragPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -241,12 +285,23 @@ export function PlanMyDayModal({
     setActionError(null);
     setCompletedLocally(new Set());
     setScheduledLocally({});
+    setPatchedTasksLocally({});
     setScheduledObjIdsLocally(new Set());
     setCompletedObjIdsLocally(new Set());
     setCreatedTasksLocally([]);
+    setDetailTask(null);
+    setDetailEditing(false);
+    setDetailError(null);
+    setPushingTask(null);
     setDragPos({ x: 0, y: 0 });
     setBoxSize({ w: null, h: null });
     setIsExpanded(false);
+    usersService.getUsers()
+      .then(us => setTeammatesList((us || []).map(u => ({ id: Number(u.id), name: u.name }))))
+      .catch(() => {});
+    projectsService.getProjects()
+      .then(ps => setProjectsList(ps || []))
+      .catch(() => {});
     try {
       const saved = localStorage.getItem(`nurofin-pmd-remind:${currentUserId || 'me'}:${now}`);
       if (saved) setRemindedIds(new Set(JSON.parse(saved)));
@@ -346,23 +401,31 @@ export function PlanMyDayModal({
     return m;
   }, [ceoPriorities]);
 
-  // Combine all active tasks assigned to this user (plus unassigned CEO-prioritized tasks)
+  // Combine all active tasks strictly assigned to this user
   const myPlanningPool = useMemo(() => {
     const map = new Map<number, WCTask>();
     const combined = [...createdTasksLocally, ...(allAssignedTasks || []), ...(overdueTasks || []), ...(todayTasks || [])];
-    for (const t of combined) {
-      if (!t || t.id === undefined || t.id === null || isDone(t.status)) continue;
-      if (completedLocally.has(Number(t.id))) continue;
-      const meta = getTaskPriorityMeta(t, priorityRanks, priorityTasksById);
-      const isMine = !currentUserId || String(t.assigned_to_id) === String(currentUserId);
+    for (const rawT of combined) {
+      if (!rawT || rawT.id === undefined || rawT.id === null) continue;
+      const tid = Number(rawT.id);
+      const localPatch = patchedTasksLocally[tid];
+      const t = localPatch ? ({ ...rawT, ...localPatch } as WCTask) : rawT;
+      if (isDone(t.status)) continue;
+      if (completedLocally.has(tid)) continue;
+      const isMine = currentUserId
+        ? (t.assigned_to_id != null && String(t.assigned_to_id) === String(currentUserId))
+        : (t.assigned_to_id != null);
       if (!isMine) continue;
-      if (!map.has(Number(t.id))) map.set(Number(t.id), t);
+      if (!map.has(tid)) map.set(tid, t);
     }
 
-    // Ensure every CEO priority task from /priorities/mine appears even if absent from task list
+    // Ensure assigned CEO priority tasks from /priorities/mine appear even if absent from task list
     for (const [tid, pi] of priorityTasksById.entries()) {
       if (completedLocally.has(tid) || map.has(tid)) continue;
-      map.set(tid, {
+      const isOwnedByMe = pi.owner?.id != null && (!currentUserId || String(pi.owner.id) === String(currentUserId));
+      if (!isOwnedByMe) continue;
+      const localPatch = patchedTasksLocally[tid];
+      const baseTask = {
         id: tid,
         title: pi.title,
         description: null,
@@ -370,9 +433,9 @@ export function PlanMyDayModal({
         priority: 'medium',
         ceo_priority: pi.priority,
         deadline: pi.deadline,
-        scheduled_date: null,
-        scheduled_start_time: null,
-        scheduled_end_time: null,
+        scheduled_date: pi.scheduled_date ?? null,
+        scheduled_start_time: pi.scheduled_start_time ?? null,
+        scheduled_end_time: pi.scheduled_end_time ?? null,
         assigned_to_id: pi.owner?.id ?? null,
         assigned_to_name: pi.owner?.name ?? null,
         project_id: null,
@@ -380,10 +443,21 @@ export function PlanMyDayModal({
         parent_id: null,
         quarter_id: null,
         subtasks: [],
-      } as any);
+      } as any;
+      const merged = localPatch ? ({ ...baseTask, ...localPatch } as WCTask) : baseTask;
+      if (isDone(merged.status)) continue;
+      if (currentUserId && String(merged.assigned_to_id) !== String(currentUserId)) continue;
+      map.set(tid, merged);
     }
     return Array.from(map.values());
-  }, [createdTasksLocally, allAssignedTasks, overdueTasks, todayTasks, currentUserId, completedLocally, priorityRanks, priorityTasksById]);
+  }, [createdTasksLocally, allAssignedTasks, overdueTasks, todayTasks, currentUserId, completedLocally, patchedTasksLocally, priorityTasksById]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const ids = myPlanningPool.map(t => Number(t.id)).filter(id => Number.isFinite(id) && id > 0);
+    if (ids.length === 0) { setTaskLinksMap({}); return; }
+    departmentTargetsService.taskLinks(ids).then(setTaskLinksMap).catch(() => {});
+  }, [isOpen, myPlanningPool]);
 
   // Split into: 1) CEO Priority Tasks (P1, P2, P3)  2) Normal Assigned Tasks
   const { priorityTasks, otherTasks, pushedTasks } = useMemo(() => {
@@ -410,11 +484,12 @@ export function PlanMyDayModal({
     return { priorityTasks: prios, otherTasks: others, pushedTasks: pushed };
   }, [myPlanningPool, priorityRanks, priorityTasksById, scheduledLocally]);
 
-  // CEO Priority Objectives/Sub-objectives that do not yet have any linked task in myPlanningPool
+  // CEO Priority Objectives/Sub-objectives assigned to this user that do not yet have any linked task in myPlanningPool
   const unlinkedPriorityObjectives = useMemo(() => {
     return (ceoPriorities || [])
       .filter(pi => {
         if (!pi || pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0)) return false;
+        if (currentUserId && (!pi.owner?.id || String(pi.owner.id) !== String(currentUserId))) return false;
         if (!CEO_PRIO_RANK[pi.priority] || pi.status === 'done' || pi.status === 'completed') return false;
         if (scheduledObjIdsLocally.has(pi.objective_id) || completedObjIdsLocally.has(pi.objective_id)) return false;
         const matchedTaskExists = priorityTasks.some(({ meta }) =>
@@ -426,14 +501,14 @@ export function PlanMyDayModal({
         return !matchedTaskExists;
       })
       .sort((a, b) => (CEO_PRIO_RANK[a.priority] ?? 9) - (CEO_PRIO_RANK[b.priority] ?? 9));
-  }, [ceoPriorities, priorityTasks, scheduledObjIdsLocally, completedObjIdsLocally]);
+  }, [ceoPriorities, priorityTasks, scheduledObjIdsLocally, completedObjIdsLocally, currentUserId]);
 
-  // Scheduled tasks (have explicit scheduled_date or scheduled_start_time), sorted chronologically
+  // Scheduled tasks (have explicit scheduled start time), sorted chronologically
   const scheduledChronological = useMemo(() => {
     return myPlanningPool
       .filter(t => {
         const eff = effectiveScheduleOf(t, scheduledLocally);
-        return Boolean(eff.scheduledDateOnly || eff.start);
+        return Boolean(eff.start);
       })
       .sort((a, b) => compareChronological(a, b, scheduledLocally, priorityRanks, priorityTasksById))
       .map(task => ({ task, meta: getTaskPriorityMeta(task, priorityRanks, priorityTasksById) }));
@@ -704,6 +779,248 @@ export function PlanMyDayModal({
     }
   };
 
+  const openTaskDetail = (task: WCTask, startInEdit = false) => {
+    setDetailError(null);
+    setDetailTask(task);
+    setDetailEditing(startInEdit);
+    const eff = effectiveScheduleOf(task, scheduledLocally);
+    setEditTitle(task.title || '');
+    setEditDesc(task.description || '');
+    setEditStatus(task.status || 'todo');
+    setEditPriority(task.priority || 'medium');
+    setEditCeoPriority(String((task as any).ceo_priority || ''));
+    setEditAssigneeId(task.assigned_to_id != null ? String(task.assigned_to_id) : '');
+    setEditProjectId(task.project_id != null ? String(task.project_id) : '');
+    setEditDeadline(task.deadline ? String(task.deadline).slice(0, 10) : '');
+    setEditDeadlineReason('');
+    setEditScheduledDate(eff.scheduledDateOnly || '');
+    setEditStartTime(eff.start ? eff.start.slice(0, 5) : '');
+    setEditEndTime(eff.end ? eff.end.slice(0, 5) : '');
+    setNewFollowup('');
+    if (task.id > 0) {
+      setLoadingDetailComments(true);
+      workcenterService.getComments(task.id)
+        .then(list => setDetailComments(Array.isArray(list) ? list : []))
+        .catch(() => setDetailComments([]))
+        .finally(() => setLoadingDetailComments(false));
+      // Fetch full task record in case subtasks/description weren't hydrated
+      workcenterService.getTask(task.id)
+        .then(full => {
+          if (!full) return;
+          setDetailTask(prev => (prev && Number(prev.id) === Number(full.id) ? { ...prev, ...full } : prev));
+          if (!startInEdit) {
+            setEditTitle(full.title || '');
+            setEditDesc(full.description || '');
+          }
+        })
+        .catch(() => {});
+    } else {
+      setDetailComments([]);
+    }
+  };
+
+  const saveTaskDetailEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailTask) return;
+    if (!editTitle.trim()) {
+      setDetailError('Task name cannot be empty.');
+      return;
+    }
+    if (editStartTime && editEndTime && editEndTime <= editStartTime) {
+      setDetailError('End time must be after start time.');
+      return;
+    }
+    const oldDeadline = detailTask.deadline ? String(detailTask.deadline).slice(0, 10) : '';
+    const newDeadline = editDeadline.trim().slice(0, 10);
+    const deadlineChanged = Boolean(oldDeadline && newDeadline && oldDeadline !== newDeadline);
+    if (deadlineChanged && editDeadlineReason.trim().length < 3) {
+      setDetailError('Please enter a short reason (at least 3 chars) for moving an existing deadline.');
+      return;
+    }
+
+    setSavingDetail(true);
+    setDetailError(null);
+    try {
+      const realIssueId = (detailTask as any).issue_id ?? (detailTask.id < 0 ? Math.abs(detailTask.id) : null);
+      const nextAssigneeNum = editAssigneeId ? Number(editAssigneeId) : 0;
+      const nextProjectNum = editProjectId ? Number(editProjectId) : 0;
+      const nextAssigneeName = nextAssigneeNum
+        ? (teammatesList.find(u => u.id === nextAssigneeNum)?.name || detailTask.assigned_to_name || null)
+        : null;
+      const nextProjectName = nextProjectNum
+        ? (projectsList.find(p => Number(p.id) === nextProjectNum)?.name || detailTask.project_name || null)
+        : null;
+
+      if (realIssueId && detailTask.id < 0) {
+        await issuesService.updateIssue(realIssueId, {
+          title: editTitle.trim(),
+          description: editDesc.trim() || undefined,
+          status: editStatus === 'completed' ? 'resolved' : editStatus,
+          priority: editPriority,
+          assigned_user_id: nextAssigneeNum || null,
+          project_id: nextProjectNum || null,
+          deadline: newDeadline || undefined,
+          scheduled_date: editScheduledDate || '',
+          scheduled_start_time: editStartTime || '',
+          scheduled_end_time: editEndTime || '',
+        } as any);
+      } else {
+        if (deadlineChanged && detailTask.id > 0) {
+          await timelineService.extendTask(detailTask.id, newDeadline, editDeadlineReason.trim());
+        }
+        const canEditPrio = isCeo || String(detailTask.assigned_to_id || '') === String(currentUserId || '') || String(detailTask.assigned_by_id || '') === String(currentUserId || '');
+        await workcenterService.updateTask(detailTask.id, {
+          title: editTitle.trim(),
+          description: editDesc.trim(),
+          status: editStatus,
+          priority: editPriority,
+          ...(canEditPrio ? { ceo_priority: (editCeoPriority || null) as any } : {}),
+          assigned_to_id: nextAssigneeNum,
+          project_id: nextProjectNum,
+          ...(!oldDeadline && newDeadline ? { deadline: newDeadline } : {}),
+          scheduled_date: editScheduledDate || '',
+          scheduled_start_time: editStartTime || '',
+          scheduled_end_time: editEndTime || '',
+        });
+      }
+
+      const patch: Partial<WCTask> = {
+        title: editTitle.trim(),
+        description: editDesc.trim() || null,
+        status: editStatus,
+        priority: editPriority,
+        ...(editCeoPriority !== undefined ? { ceo_priority: (editCeoPriority || null) as any } : {}),
+        assigned_to_id: nextAssigneeNum || null,
+        assigned_to_name: nextAssigneeName,
+        project_id: nextProjectNum || null,
+        project_name: nextProjectName,
+        deadline: newDeadline || detailTask.deadline || null,
+        scheduled_date: editScheduledDate || null,
+        scheduled_start_time: editStartTime || null,
+        scheduled_end_time: editEndTime || null,
+        ...((editScheduledDate || editStartTime) ? { pushed_to_next_day: false } : {}),
+      };
+      setPatchedTasksLocally(prev => ({ ...prev, [Number(detailTask.id)]: { ...(prev[Number(detailTask.id)] || {}), ...patch } }));
+      if (editStartTime) {
+        setScheduledLocally(prev => ({
+          ...prev,
+          [Number(detailTask.id)]: { date: editScheduledDate || newDeadline || now, start: editStartTime, end: editEndTime || '' },
+        }));
+      } else {
+        setScheduledLocally(prev => {
+          const next = { ...prev };
+          delete next[Number(detailTask.id)];
+          return next;
+        });
+      }
+      setDetailTask(prev => (prev ? { ...prev, ...patch } : null));
+      onTaskPatched?.(Number(detailTask.id), patch);
+      setDetailEditing(false);
+      onRefresh();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
+    } catch (err: any) {
+      setDetailError(err?.message || 'Failed to save changes.');
+    } finally {
+      setSavingDetail(false);
+    }
+  };
+
+  const postDetailFollowup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!detailTask || detailTask.id <= 0 || !newFollowup.trim()) return;
+    setPostingFollowup(true);
+    try {
+      await workcenterService.addComment(detailTask.id, { content: newFollowup.trim() });
+      setNewFollowup('');
+      const list = await workcenterService.getComments(detailTask.id);
+      setDetailComments(Array.isArray(list) ? list : []);
+      onRefresh();
+    } catch (err: any) {
+      setDetailError(err?.message || 'Failed to post update.');
+    } finally {
+      setPostingFollowup(false);
+    }
+  };
+
+  const toggleDetailFollowup = async (c: TaskComment) => {
+    if (!detailTask || detailTask.id <= 0) return;
+    try {
+      await workcenterService.updateComment(detailTask.id, c.id, { is_followup_completed: !c.is_followup_completed });
+      const list = await workcenterService.getComments(detailTask.id);
+      setDetailComments(Array.isArray(list) ? list : []);
+    } catch { /* ignore */ }
+  };
+
+  const openPushBar = (task: WCTask) => {
+    setActionError(null);
+    setSchedulingTask(null);
+    setSchedulingObjective(null);
+    setPushingTask(task);
+    setPushDate(tomorrow);
+  };
+
+  const confirmPushTask = async (mode: 'date' | 'flexible' | 'unscheduled', explicitDate?: string) => {
+    if (!pushingTask) return;
+    const targetTask = pushingTask;
+    const targetDay = mode === 'date' ? (explicitDate || pushDate || tomorrow) : mode === 'flexible' ? (effectiveScheduleOf(targetTask, scheduledLocally).scheduledDateOnly || now) : null;
+    setPushBusy(true);
+    setActionError(null);
+    try {
+      const realIssueId = (targetTask as any).issue_id ?? (targetTask.id < 0 ? Math.abs(targetTask.id) : null);
+      const eff = effectiveScheduleOf(targetTask, scheduledLocally);
+      const clearTimes = mode !== 'date';
+      if (realIssueId && targetTask.id < 0) {
+        await issuesService.updateIssue(realIssueId, {
+          scheduled_date: targetDay ?? '',
+          ...(clearTimes ? { scheduled_start_time: '', scheduled_end_time: '' } : {}),
+          pushed_to_next_day: mode === 'date',
+        } as any);
+      } else {
+        await tasksService.updateTask(String(targetTask.id), {
+          scheduledDate: (targetDay ?? '') as any,
+          ...(clearTimes ? { scheduledStartTime: '' as any, scheduledEndTime: '' as any } : {}),
+          pushed_to_next_day: mode === 'date',
+        });
+      }
+
+      const patch: Partial<WCTask> = {
+        scheduled_date: targetDay,
+        ...(clearTimes ? { scheduled_start_time: null, scheduled_end_time: null } : {}),
+        ...(mode === 'date' ? { pushed_to_next_day: true, pushed_from_date: eff.scheduledDateOnly || eff.date || null, pushed_to_date: targetDay } : {}),
+      };
+      setPatchedTasksLocally(prev => ({ ...prev, [Number(targetTask.id)]: { ...(prev[Number(targetTask.id)] || {}), ...patch } }));
+      if (clearTimes) {
+        setScheduledLocally(prev => {
+          const next = { ...prev };
+          delete next[Number(targetTask.id)];
+          return next;
+        });
+      } else if (targetDay) {
+        setScheduledLocally(prev => ({
+          ...prev,
+          [Number(targetTask.id)]: { date: targetDay, start: eff.start || '', end: eff.end || '' },
+        }));
+      }
+      if (detailTask && Number(detailTask.id) === Number(targetTask.id)) {
+        setDetailTask(prev => (prev ? { ...prev, ...patch } : null));
+      }
+      onTaskPatched?.(Number(targetTask.id), patch);
+      setPushingTask(null);
+      onRefresh();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('task:created'));
+        window.dispatchEvent(new CustomEvent('cos:changed'));
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Failed to push task.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
   const handleConfirmCompletion = async (extVal: string, completionDate: string) => {
     const task = completingTask;
     if (!task) return;
@@ -826,21 +1143,40 @@ export function PlanMyDayModal({
 
   const renderTaskRow = (t: WCTask, meta: ReturnType<typeof getTaskPriorityMeta>, showChronologicalTimeProminent = false) => {
     const eff = effectiveScheduleOf(t, scheduledLocally);
-    const isScheduled = Boolean(eff.scheduledDateOnly || eff.start);
+    const isScheduled = Boolean(eff.start);
     const isPlannedToday = eff.date === now;
     const timeRange = formatTimeRange(eff.start, eff.end);
     const isReminded = remindedIds.has(t.id);
+    const link = taskLinksMap[String(t.id)];
+    const deptLabel = link?.department?.short_code || link?.department?.name || null;
+    const objLabel = link?.title || meta.objectiveTitle || null;
+    const objCode = link?.full_code || (t as any).full_code || null;
+    const projLabel = t.project_name || link?.project_name || null;
+    const pushedFrom = (t as any).pushed_from_date ? String((t as any).pushed_from_date).slice(0, 10) : null;
+    const dlDate = t.deadline ? String(t.deadline).slice(0, 10) : null;
+    const isYesterdaysUnfinished = Boolean(
+      (!isScheduled && t.pushed_to_next_day) ||
+      (pushedFrom && pushedFrom < now) ||
+      (!isScheduled && dlDate && dlDate < now)
+    );
 
     return (
       <div
         key={t.id}
+        onClick={() => openTaskDetail(t)}
+        role="button"
+        tabIndex={0}
+        onKeyDown={e => { if (e.key === 'Enter') openTaskDetail(t); }}
+        title="Click to view full details, department, objective & edit"
         className={cn(
-          'flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border transition-colors',
+          'flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer group',
           isScheduled
-            ? 'bg-accent-blue/5 border-accent-blue/30'
-            : isReminded
-              ? 'bg-background-primary/40 border-border-subtle opacity-75'
-              : 'bg-background-primary border-border-subtle hover:border-accent-blue/40'
+            ? 'bg-accent-blue/5 border-accent-blue/30 hover:border-accent-blue/60'
+            : isYesterdaysUnfinished
+              ? 'bg-amber-500/[0.06] border-amber-500/35 hover:border-amber-500/60'
+              : isReminded
+                ? 'bg-background-primary/40 border-border-subtle opacity-75'
+                : 'bg-background-primary border-border-subtle hover:border-accent-blue/40'
         )}
       >
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -852,7 +1188,7 @@ export function PlanMyDayModal({
                   ? 'bg-accent-blue/15 text-accent-blue border-accent-blue/30'
                   : 'bg-background-secondary text-text-secondary border-border-subtle'
               )}>
-                {timeRange || 'No time set'}
+                {timeRange || 'Flexible / Unscheduled'}
               </div>
               <div className={cn(
                 'text-[10px] text-center mt-0.5 font-semibold',
@@ -869,15 +1205,39 @@ export function PlanMyDayModal({
             </span>
           )}
           <div className="min-w-0 flex-1">
-            <div className="text-[12.5px] font-semibold text-text-primary whitespace-normal break-words leading-snug">{t.title}</div>
-            <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-0.5">
-              {isPushedUnplanned(t, scheduledLocally) && (
-                <span className="text-amber-700 dark:text-amber-300 font-medium">
-                  Pushed{t.pushed_from_date ? ` from ${formatDateBadge(String(t.pushed_from_date).slice(0, 10))}` : ''} — not planned yet
+            <div className="flex flex-wrap items-center gap-1.5">
+              {objCode && (
+                <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                  {formatDeptTaskCode(objCode)}
                 </span>
               )}
-              {meta.objectiveTitle && <span className="text-accent-blue font-medium whitespace-normal break-words">{meta.objectiveTitle}</span>}
-              {t.project_name && <span>#{t.project_name}</span>}
+              {(isYesterdaysUnfinished || isPushedUnplanned(t, scheduledLocally)) && (
+                <span className="text-[9.5px] font-bold px-1.5 py-0.2 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
+                  {pushedFrom
+                    ? `${formatPushedRange(pushedFrom, (t as any).pushed_to_date || eff.scheduledDateOnly || now)}${isPushedUnplanned(t, scheduledLocally) ? ' — not planned yet' : ''}`
+                    : "Yesterday's Task (Unscheduled)"}
+                </span>
+              )}
+              <span className="text-[12.5px] font-semibold text-text-primary whitespace-normal break-words leading-snug group-hover:text-accent-blue transition-colors">
+                {stripTaskCodePrefix(t.title, objCode)}
+              </span>
+            </div>
+            <div className="text-[10.5px] text-text-secondary flex flex-wrap items-center gap-2 mt-1">
+              {deptLabel && (
+                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded bg-purple-500/10 text-purple-700 dark:text-purple-300 font-semibold">
+                  <Building2 size={9} /> {deptLabel}
+                </span>
+              )}
+              {objLabel && (
+                <span className="inline-flex items-center gap-1 text-accent-blue font-medium whitespace-normal break-words">
+                  <Target size={9} /> {objLabel}
+                </span>
+              )}
+              {projLabel && (
+                <span className="inline-flex items-center gap-1 text-text-secondary font-medium">
+                  <FolderKanban size={9} /> #{projLabel}
+                </span>
+              )}
               {!showChronologicalTimeProminent && (eff.scheduledDateOnly || t.deadline) && (
                 <span className="inline-flex items-center gap-0.5">
                   <Calendar size={10} /> {formatDateBadge(eff.scheduledDateOnly || String(t.deadline).slice(0, 10))}
@@ -892,7 +1252,7 @@ export function PlanMyDayModal({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0" onClick={e => e.stopPropagation()}>
           <button
             type="button"
             onClick={() => openTimePicker(t)}
@@ -903,7 +1263,23 @@ export function PlanMyDayModal({
                 : 'bg-accent-blue hover:bg-accent-blue-hover text-white'
             )}
           >
-            <Sun size={11} /> {isScheduled && timeRange ? 'Change Slot' : 'Schedule Priority / Time'}
+            <Sun size={11} /> {isScheduled && timeRange ? 'Change Slot' : 'Schedule Time'}
+          </button>
+          <button
+            type="button"
+            onClick={() => openPushBar(t)}
+            className="px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-700 dark:text-amber-300 hover:text-white text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 transition-colors"
+            title="Push this task to another day or Flexible"
+          >
+            <ArrowRight size={11} /> Push
+          </button>
+          <button
+            type="button"
+            onClick={() => openTaskDetail(t, true)}
+            className="px-2 py-1 rounded-lg bg-background-secondary border border-border-subtle hover:border-accent-blue text-text-secondary hover:text-text-primary text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1"
+            title="Edit or reassign this task"
+          >
+            <Pencil size={10} /> Edit
           </button>
           <button
             type="button"
@@ -915,7 +1291,7 @@ export function PlanMyDayModal({
             title="Mark this task complete"
           >
             <Check size={11} />
-            <span>Mark Complete</span>
+            <span>Complete</span>
           </button>
           {activeTab === 'plan' && (
             <button
@@ -928,7 +1304,7 @@ export function PlanMyDayModal({
                   : 'bg-background-secondary border-border-subtle text-text-secondary hover:text-text-primary'
               )}
             >
-              <Bell size={11} /> {isReminded ? 'Snoozed' : 'Remind Later'}
+              <Bell size={11} /> {isReminded ? 'Snoozed' : 'Snooze'}
             </button>
           )}
         </div>
@@ -1317,8 +1693,426 @@ export function PlanMyDayModal({
           </div>
         )}
 
-        {/* Main Scrollable Content */}
+        {/* Inline Push Bar (Push to Tomorrow, Specific Date, Flexible, or Not Scheduled) */}
+        {pushingTask && (
+          <div className="shrink-0 mx-5 mt-3 p-3.5 rounded-xl bg-background-primary border border-amber-500/40 space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="text-xs font-bold text-text-primary whitespace-normal break-words">
+                Push Task:{' '}
+                <span className="text-amber-600 dark:text-amber-400">{pushingTask.title}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushingTask(null)}
+                className="text-text-secondary hover:text-text-primary cursor-pointer shrink-0"
+              >
+                <X size={14} />
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px]">
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={() => confirmPushTask('date', tomorrow)}
+                className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+              >
+                <ArrowRight size={11} /> Push to Tomorrow ({tomorrow})
+              </button>
+              <div className="inline-flex items-center gap-1.5">
+                <input
+                  type="date"
+                  value={pushDate}
+                  onChange={e => setPushDate(e.target.value)}
+                  className="rounded-lg border border-border-subtle bg-background-secondary px-2 py-1 text-[11px] text-text-primary"
+                />
+                <button
+                  type="button"
+                  disabled={pushBusy || !pushDate}
+                  onClick={() => confirmPushTask('date', pushDate)}
+                  className="px-2.5 py-1 rounded-lg bg-accent-blue hover:bg-accent-blue-hover text-white font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Push to Selected Day
+                </button>
+              </div>
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={() => confirmPushTask('flexible')}
+                className="px-2.5 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                title="Keep the day but clear fixed hours so it sits in Flexible"
+              >
+                <Clock size={11} /> Move to Flexible (Clear Time)
+              </button>
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={() => confirmPushTask('unscheduled')}
+                className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-secondary hover:bg-surface-hover text-text-secondary hover:text-text-primary font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                title="Remove scheduled date and time slot"
+              >
+                <CalendarOff size={11} /> Move to Not Scheduled
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Scrollable Content (or Full Task Detail + Edit Panel) */}
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3 space-y-3">
+          {detailTask ? (
+            (() => {
+              const dtLink = taskLinksMap[String(detailTask.id)];
+              const dtEff = effectiveScheduleOf(detailTask, scheduledLocally);
+              const dtMeta = getTaskPriorityMeta(detailTask, priorityRanks, priorityTasksById);
+              const oldDl = detailTask.deadline ? String(detailTask.deadline).slice(0, 10) : '';
+              const dlMoved = Boolean(oldDl && editDeadline && oldDl !== editDeadline);
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-border-subtle">
+                    <button
+                      type="button"
+                      onClick={() => { setDetailTask(null); setDetailEditing(false); setDetailError(null); }}
+                      className="px-2.5 py-1 rounded-lg border border-border-subtle bg-background-primary hover:border-accent-blue text-xs font-semibold text-text-primary inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <ArrowLeft size={13} /> Back to Plan My Day
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openPushBar(detailTask)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500 text-amber-700 dark:text-amber-300 hover:text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ArrowRight size={12} /> Push
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDetailEditing(v => !v)}
+                        className={cn(
+                          'px-3 py-1 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer',
+                          detailEditing
+                            ? 'bg-background-primary border border-border-subtle text-text-secondary'
+                            : 'bg-accent-blue text-white hover:bg-accent-blue-hover'
+                        )}
+                      >
+                        <Pencil size={12} /> {detailEditing ? 'Cancel Edit' : 'Edit / Assign Task'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {detailError && (
+                    <div className="p-2.5 rounded-xl bg-accent-red/10 border border-accent-red/30 text-xs text-accent-red">
+                      {detailError}
+                    </div>
+                  )}
+
+                  {detailEditing ? (
+                    <form onSubmit={saveTaskDetailEdit} className="space-y-3 p-4 rounded-xl bg-background-primary border border-border-subtle">
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Task Name</label>
+                        <input
+                          type="text"
+                          required
+                          value={editTitle}
+                          onChange={e => setEditTitle(e.target.value)}
+                          className="w-full rounded-lg border border-border-subtle bg-background-secondary px-3 py-2 text-xs text-text-primary outline-none focus:border-accent-blue"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Description</label>
+                        <textarea
+                          rows={3}
+                          value={editDesc}
+                          onChange={e => setEditDesc(e.target.value)}
+                          placeholder="Add or edit task details..."
+                          className="w-full rounded-lg border border-border-subtle bg-background-secondary px-3 py-2 text-xs text-text-primary outline-none focus:border-accent-blue"
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Assigned Person</label>
+                          <select
+                            value={editAssigneeId}
+                            onChange={e => setEditAssigneeId(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-xs text-text-primary"
+                          >
+                            <option value="">Unassigned</option>
+                            {teammatesList.map(u => (
+                              <option key={u.id} value={String(u.id)}>{u.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Status</label>
+                          <select
+                            value={editStatus}
+                            onChange={e => setEditStatus(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-xs text-text-primary"
+                          >
+                            <option value="todo">To Do</option>
+                            <option value="in_progress">In Progress</option>
+                            <option value="review">Review</option>
+                            <option value="blocked">On Hold / Blocked</option>
+                            <option value="completed">Completed</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Project</label>
+                          <select
+                            value={editProjectId}
+                            onChange={e => setEditProjectId(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-xs text-text-primary"
+                          >
+                            <option value="">General (No Project)</option>
+                            {projectsList.map(p => (
+                              <option key={p.id} value={String(p.id)}>{p.name}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Priority</label>
+                          <select
+                            value={editPriority}
+                            onChange={e => setEditPriority(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-xs text-text-primary"
+                          >
+                            <option value="low">Low</option>
+                            <option value="medium">Medium</option>
+                            <option value="high">High</option>
+                            <option value="critical">Critical</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">CEO Priority</label>
+                          <select
+                            value={editCeoPriority}
+                            onChange={e => setEditCeoPriority(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-2 text-xs text-text-primary"
+                          >
+                            <option value="">None</option>
+                            <option value="P1">P1</option>
+                            <option value="P2">P2</option>
+                            <option value="P3">P3</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Deadline</label>
+                          <input
+                            type="date"
+                            value={editDeadline}
+                            onChange={e => setEditDeadline(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-xs text-text-primary"
+                          />
+                        </div>
+                      </div>
+
+                      {dlMoved && (
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-amber-600 mb-1">
+                            Reason for Moving Deadline ({oldDl} → {editDeadline})
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={editDeadlineReason}
+                            onChange={e => setEditDeadlineReason(e.target.value)}
+                            placeholder="Why is the deadline moving?"
+                            className="w-full rounded-lg border border-amber-500/40 bg-background-secondary px-3 py-1.5 text-xs text-text-primary outline-none"
+                          />
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Scheduled Date</label>
+                          <input
+                            type="date"
+                            value={editScheduledDate}
+                            onChange={e => setEditScheduledDate(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-xs text-text-primary"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">Start Time</label>
+                          <input
+                            type="time"
+                            value={editStartTime}
+                            onChange={e => setEditStartTime(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-xs text-text-primary"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mb-1">End Time</label>
+                          <input
+                            type="time"
+                            value={editEndTime}
+                            onChange={e => setEditEndTime(e.target.value)}
+                            className="w-full rounded-lg border border-border-subtle bg-background-secondary px-2.5 py-1.5 text-xs text-text-primary"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-subtle">
+                        <button
+                          type="button"
+                          onClick={() => { setEditStartTime(''); setEditEndTime(''); }}
+                          className="px-2.5 py-1.5 rounded-lg border border-border-subtle text-[11px] font-semibold text-text-secondary hover:text-text-primary cursor-pointer"
+                        >
+                          Clear Timing (Flexible)
+                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDetailEditing(false)}
+                            className="px-3 py-1.5 rounded-lg border border-border-subtle text-xs font-semibold text-text-secondary cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={savingDetail}
+                            className="px-4 py-1.5 rounded-lg bg-accent-blue hover:bg-accent-blue-hover text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            {savingDetail ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+                            <span>{savingDetail ? 'Saving…' : 'Save Changes'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="p-4 rounded-xl bg-background-primary border border-border-subtle space-y-3">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {dtMeta.isPrioritySection && (
+                            <span className={cn('text-[10px] font-extrabold px-1.5 py-0.5 rounded border font-mono', dtMeta.cls)}>
+                              {dtMeta.label}
+                            </span>
+                          )}
+                          {dtLink?.full_code && (
+                            <span className="font-mono text-[10.5px] font-bold px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
+                              {formatDeptTaskCode(dtLink.full_code)}
+                            </span>
+                          )}
+                          <span className="text-[10.5px] font-bold uppercase px-2 py-0.5 rounded bg-accent-blue/10 text-accent-blue">
+                            {String(detailTask.status || 'todo').replace('_', ' ')}
+                          </span>
+                          <span className="text-[10.5px] font-bold uppercase px-2 py-0.5 rounded bg-background-secondary border border-border-subtle text-text-secondary">
+                            {detailTask.priority || 'medium'}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-extrabold text-text-primary leading-snug break-words">
+                          {detailTask.title}
+                        </h3>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          <div className="p-2.5 rounded-lg bg-background-secondary border border-border-subtle">
+                            <div className="text-[10px] font-bold uppercase text-text-secondary">Department</div>
+                            <div className="font-semibold text-text-primary mt-0.5 flex items-center gap-1.5">
+                              <Building2 size={12} className="text-purple-500 shrink-0" />
+                              <span>{dtLink?.department?.name || 'General (Not linked to a department)'}</span>
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-background-secondary border border-border-subtle">
+                            <div className="text-[10px] font-bold uppercase text-text-secondary">Objective</div>
+                            <div className="font-semibold text-text-primary mt-0.5 flex items-center gap-1.5">
+                              <Target size={12} className="text-accent-blue shrink-0" />
+                              <span>{dtLink ? `${dtLink.objective_full_code || ''} ${dtLink.title}`.trim() : (dtMeta.objectiveTitle || 'Not linked to an objective')}</span>
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-background-secondary border border-border-subtle">
+                            <div className="text-[10px] font-bold uppercase text-text-secondary">Assigned To / By</div>
+                            <div className="font-semibold text-text-primary mt-0.5 flex items-center gap-1.5">
+                              <User size={12} className="text-accent-blue shrink-0" />
+                              <span>
+                                {detailTask.assigned_to_name || 'Unassigned'}
+                                {detailTask.assigned_by_name ? ` (by ${detailTask.assigned_by_name})` : ''}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="p-2.5 rounded-lg bg-background-secondary border border-border-subtle">
+                            <div className="text-[10px] font-bold uppercase text-text-secondary">Project &amp; Timing</div>
+                            <div className="font-semibold text-text-primary mt-0.5">
+                              {detailTask.project_name || dtLink?.project_name || 'General'} ·{' '}
+                              {dtEff.start ? `${formatDateBadge(dtEff.date)} ${dtEff.start}–${dtEff.end || ''}` : `${formatDateBadge(dtEff.date)} (Flexible)`}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="text-[10px] font-bold uppercase text-text-secondary mb-1">Description</div>
+                          <div className="text-xs text-text-primary whitespace-pre-line bg-background-secondary/70 p-2.5 rounded-lg border border-border-subtle">
+                            {detailTask.description || 'No description provided.'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {detailTask.id > 0 && (
+                        <div className="p-4 rounded-xl bg-background-primary border border-border-subtle space-y-2.5">
+                          <div className="text-xs font-bold text-text-primary flex items-center gap-1.5">
+                            <MessageSquare size={13} className="text-accent-blue" />
+                            <span>Updates &amp; Follow-ups ({detailComments.length})</span>
+                          </div>
+                          {loadingDetailComments ? (
+                            <div className="text-xs text-text-secondary flex items-center gap-1.5 py-2">
+                              <Loader2 size={12} className="animate-spin" /> Loading updates…
+                            </div>
+                          ) : detailComments.length === 0 ? (
+                            <div className="text-xs text-text-secondary italic">No updates recorded yet.</div>
+                          ) : (
+                            <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                              {detailComments.map(c => (
+                                <div key={c.id} className="p-2.5 rounded-lg bg-background-secondary border border-border-subtle text-xs space-y-1">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] text-text-secondary">
+                                      <b className="text-text-primary">{c.user_name}</b>
+                                      {c.created_at ? ` · ${c.created_at.slice(0, 16).replace('T', ' ')}` : ''}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleDetailFollowup(c)}
+                                      className={cn(
+                                        'px-2 py-0.5 rounded-full text-[10px] font-bold border cursor-pointer inline-flex items-center gap-1',
+                                        c.is_followup_completed
+                                          ? 'bg-emerald-500/15 text-emerald-600 border-emerald-500/30'
+                                          : 'bg-amber-500/10 text-amber-600 border-amber-500/30'
+                                      )}
+                                    >
+                                      {c.is_followup_completed ? <CheckCircle2 size={10} /> : <Clock size={10} />}
+                                      {c.is_followup_completed ? 'Done' : 'Pending'}
+                                    </button>
+                                  </div>
+                                  <div className="text-text-primary whitespace-pre-line">{c.content}</div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          <form onSubmit={postDetailFollowup} className="flex gap-2 pt-1">
+                            <input
+                              type="text"
+                              value={newFollowup}
+                              onChange={e => setNewFollowup(e.target.value)}
+                              placeholder="Add a follow-up update on this task..."
+                              className="flex-1 rounded-lg border border-border-subtle bg-background-secondary px-3 py-1.5 text-xs text-text-primary outline-none focus:border-accent-blue"
+                            />
+                            <button
+                              type="submit"
+                              disabled={postingFollowup || !newFollowup.trim()}
+                              className="px-3 py-1.5 rounded-lg bg-accent-blue text-white text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                            >
+                              {postingFollowup ? <Loader2 size={12} className="animate-spin" /> : <Send size={12} />} Post
+                            </button>
+                          </form>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            <>
           {activeTab === 'plan' && (
             <>
               {myPlanningPool.length === 0 && unlinkedPriorityObjectives.length === 0 ? (
@@ -1471,6 +2265,8 @@ export function PlanMyDayModal({
                   </div>
                 </div>
               )}
+            </>
+          )}
             </>
           )}
         </div>

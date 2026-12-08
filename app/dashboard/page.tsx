@@ -31,7 +31,7 @@ import { DailyCheckinModal } from '@/components/DailyCheckinModal';
 import { NewTargetBanners, QuarterHero } from '@/components/QuarterGoalHero';
 import { Greeting } from '@/components/dashboard/Greeting';
 import { Entry, EntryRow, MyWork, QuickNotes, fromObjective, fromTask, isoDay, today } from '@/components/dashboard/Widgets';
-import { DeptCard, Panel, QuarterPills, stripTaskCodePrefix } from '@/components/targets/ui';
+import { DeptCard, Panel, QuarterPills, stripTaskCodePrefix, formatDeptTaskCode } from '@/components/targets/ui';
 import { CompanyTargets } from '@/components/targets/CompanyTargets';
 import { MonthlyTargets } from '@/components/targets/MonthlyTargets';
 import { RunwayCard } from '@/components/runway/RunwayCard';
@@ -692,14 +692,14 @@ export default function DashboardPage() {
         rank: PRIO_RANK[pi.priority],
         kind: isTask ? 'task' : 'objective',
         id: itemId,
-        code,
-        title: isTask ? stripTaskCodePrefix(pi.title, pi.full_code) : (pi.full_code && !pi.title.startsWith(pi.full_code) ? `${pi.full_code} ${pi.title}` : pi.title),
+        code: code ? formatDeptTaskCode(code) : undefined,
+        title: stripTaskCodePrefix(pi.title, code),
         departmentName: pi.department?.name || ov?.deptName || 'General',
         ownerName: pi.owner?.name || 'Unassigned',
         date: pi.deadline ? String(pi.deadline).slice(0, 10) : null,
         status: pi.status,
         updatesCount: isTask ? (wcTask?.comments_count ?? 0) : (ov?.node?.update_count ?? (ov?.node?.updates?.length || 0)),
-        objectiveTitle: pi.parent_title ? `Under ${pi.parent_code ? `${pi.parent_code} ` : ''}${pi.parent_title}` : undefined,
+        objectiveTitle: pi.parent_title ? `Under ${pi.parent_code ? `${formatDeptTaskCode(pi.parent_code)} ` : ''}${pi.parent_title}` : undefined,
         task: wcTask,
         objectiveNode: ov?.node,
         rawItem: pi,
@@ -723,8 +723,8 @@ export default function DashboardPage() {
           rank: PRIO_RANK[rawP],
           kind: 'objective',
           id: objId,
-          code: node.full_code || node.code || undefined,
-          title: node.full_code && !String(node.title || '').startsWith(node.full_code) ? `${node.full_code} ${node.title}` : node.title,
+          code: (node.full_code || node.code) ? formatDeptTaskCode(node.full_code || node.code) : undefined,
+          title: stripTaskCodePrefix(node.title, node.full_code || node.code),
           departmentName: deptName || 'General',
           ownerName: node.owner?.name || 'Unassigned',
           date: node.deadline ? String(node.deadline).slice(0, 10) : null,
@@ -751,14 +751,14 @@ export default function DashboardPage() {
           rank: PRIO_RANK[rawP],
           kind: 'task',
           id: tid,
-          code: link?.full_code,
+          code: link?.full_code ? formatDeptTaskCode(link.full_code) : undefined,
           title: stripTaskCodePrefix(wcTask.title, link?.full_code),
           departmentName: link?.department?.name || wcTask.project_name || 'Task Center',
           ownerName: wcTask.assigned_to_name || 'Unassigned',
           date: wcTask.deadline ? String(wcTask.deadline).slice(0, 10) : (wcTask.scheduled_date ? String(wcTask.scheduled_date).slice(0, 10) : null),
           status: wcTask.status || 'completed',
           updatesCount: wcTask.comments_count ?? 0,
-          objectiveTitle: link?.title ? `Under ${link.full_code ? `${link.full_code} ` : ''}${link.title}` : undefined,
+          objectiveTitle: link?.title ? `Under ${link.full_code ? `${formatDeptTaskCode(link.full_code)} ` : ''}${link.title}` : undefined,
           task: wcTask,
           isCompleted: schedInfo.isCompleted,
           schedules: schedInfo.schedules,
@@ -1053,7 +1053,7 @@ export default function DashboardPage() {
                 )}
               >
                 <Sun size={13} />
-                <span>My Focus</span>
+                <span>My Day</span>
               </button>
 
               <button
@@ -1556,8 +1556,13 @@ export default function DashboardPage() {
                                 onClick={() => handleOpenPriority(item)}
                                 className="min-w-0 flex-1 text-left cursor-pointer"
                               >
-                                <div className={cn('text-[13px] font-bold text-text-primary hover:text-accent-blue truncate', item.isCompleted && 'line-through text-text-secondary')}>
-                                  {item.title}
+                                <div className={cn('text-[13px] font-bold text-text-primary hover:text-accent-blue flex items-center gap-1.5 flex-wrap', item.isCompleted && 'line-through text-text-secondary')}>
+                                  {item.code && (
+                                    <span className="font-mono text-[11px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0 no-underline inline-block">
+                                      {formatDeptTaskCode(item.code)}
+                                    </span>
+                                  )}
+                                  <span className="truncate">{item.title}</span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
                                   <span className="truncate">
@@ -1566,6 +1571,9 @@ export default function DashboardPage() {
                                     {` · ${item.ownerName}`}
                                     {item.updatesCount > 0 ? ` · ${item.updatesCount} updates` : ''}
                                   </span>
+                                  {item.task?.project_name && (
+                                    <span className="px-1.5 py-0.2 rounded bg-accent-blue/10 text-accent-blue font-semibold text-[10px]">#{item.task.project_name}</span>
+                                  )}
                                   {overdueDays > 0 && (
                                     <span className="px-1.5 py-0.2 rounded bg-accent-red/10 text-accent-red font-bold text-[10px]">{overdueDays}d overdue</span>
                                   )}
@@ -1906,9 +1914,14 @@ export default function DashboardPage() {
                                           <button
                                             type="button"
                                             onClick={() => workcenterService.getTask(Number(tk.id)).then(t => setPanel({ kind: 'task', task: t })).catch(() => {})}
-                                            className={cn('text-left font-semibold truncate hover:text-accent-blue cursor-pointer', tkDone && 'line-through text-text-secondary')}
+                                            className={cn('text-left font-semibold truncate hover:text-accent-blue cursor-pointer flex items-center gap-1.5 min-w-0', tkDone && 'line-through text-text-secondary')}
                                           >
-                                            {tk.title}
+                                            {tk.full_code && (
+                                              <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
+                                                {formatDeptTaskCode(tk.full_code)}
+                                              </span>
+                                            )}
+                                            <span className="truncate">{stripTaskCodePrefix(tk.title, tk.full_code)}</span>
                                           </button>
                                         </div>
                                         <span className="text-[11px] text-text-secondary shrink-0">
@@ -2290,7 +2303,7 @@ export default function DashboardPage() {
         todayMeetings={todayMeetings}
         onRefresh={refreshAll}
         onTaskPatched={patchTaskInState}
-        onDonePlanning={() => setMyDayAgendaFilter('all')}
+        onDonePlanning={() => setMyDayAgendaFilter('today')}
         initialPlanPriority={planPriorityTarget}
       />
 

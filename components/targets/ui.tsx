@@ -349,6 +349,11 @@ export function scrollAndFlash(elId: string, tries = 25): () => void {
  * Strip leading objective/task numeric codes (e.g. "3.11 ", "3.11.1 - ", "PROD-3.11 ")
  * when displaying a task name so code & department stay in metadata without cluttering the name.
  */
+export function formatDeptTaskCode(code?: string | null): string {
+  if (!code) return '';
+  return String(code).replace(/-/g, ' ').trim();
+}
+
 export function stripTaskCodePrefix(title?: string | null, code?: string | null): string {
   if (!title) return '';
   let out = String(title);
