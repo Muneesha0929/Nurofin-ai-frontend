@@ -20,7 +20,6 @@ import {
   AREA_RATING_ITEMS,
   FEATURE_OPTIONS,
   INDUSTRY_OPTIONS,
-  PAIN_POINT_OPTIONS,
   SOLUTION_CHOICE_OPTIONS,
   SOLUTION_GROUPS,
   TENURE_OPTIONS,
@@ -72,7 +71,6 @@ function FeedbackFormInner() {
   const [tenure, setTenure] = useState('');
 
   // Section 2
-  const [painPoints, setPainPoints] = useState<string[]>([]);
   const [biggestPainPoint, setBiggestPainPoint] = useState('');
 
   // Section 3
@@ -147,7 +145,7 @@ function FeedbackFormInner() {
       name.trim().length > 0,
       company.trim().length > 0,
       email.trim().length > 0,
-      painPoints.length > 0 || biggestPainPoint.trim().length > 0,
+      biggestPainPoint.trim().length > 0,
       overallRating !== null,
       Object.keys(areaRatings).length > 0,
       desiredFeatures.length > 0 || otherFeatureRequest.trim().length > 0,
@@ -161,7 +159,6 @@ function FeedbackFormInner() {
     name,
     company,
     email,
-    painPoints,
     biggestPainPoint,
     overallRating,
     areaRatings,
@@ -214,7 +211,7 @@ function FeedbackFormInner() {
         email: email.trim(),
         phone: phone.trim() || undefined,
         tenure: tenure || undefined,
-        pain_points: painPoints,
+        pain_points: [],
         biggest_pain_point: biggestPainPoint.trim() || undefined,
         overall_rating: overallRating,
         area_ratings: areaRatings,
@@ -471,54 +468,35 @@ function FeedbackFormInner() {
             </div>
           </section>
 
-          {/* 2 Your pain points */}
+          {/* 2 Business pain points */}
           <section className="rounded-2xl bg-white border border-slate-200 p-6 sm:p-7 shadow-sm">
-            <SectionHeader
-              num={2}
-              title="Your pain points"
-              subtitle="What makes payments hard in your business today — with us or anywhere else?"
-            />
-
-            <div className="flex flex-wrap gap-2.5 mb-5">
-              {PAIN_POINT_OPTIONS.map((item) => {
-                const selected = painPoints.includes(item);
-                return (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => toggleItem(painPoints, setPainPoints, item)}
-                    className={`inline-flex items-center gap-2.5 rounded-full px-3.5 py-2 text-xs sm:text-sm border transition-all cursor-pointer ${
-                      selected
-                        ? 'bg-red-50 border-[#e54834] text-slate-900 font-medium'
-                        : 'bg-white border-slate-300 text-slate-700 hover:border-slate-400'
-                    }`}
-                  >
-                    <span
-                      className={`w-4 h-4 rounded flex items-center justify-center border ${
-                        selected
-                          ? 'bg-[#e54834] border-[#e54834] text-white'
-                          : 'border-slate-400 bg-white'
-                      }`}
-                    >
-                      {selected && <Check className="w-3 h-3 stroke-[3]" />}
-                    </span>
-                    <span>{item}</span>
-                  </button>
-                );
-              })}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <h2 className="text-lg font-bold text-slate-900 flex items-baseline gap-2.5">
+                <span className="text-[#e54834] font-extrabold">2</span>
+                <span>Business pain points</span>
+              </h2>
+              <span className="text-[11px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-red-50 text-[#e54834] border border-red-200">
+                Business Perspective
+              </span>
             </div>
+            <p className="text-xs sm:text-sm text-slate-500 mb-5">
+              Tell us about the business, financial, or operational challenges slowing down your growth today (for live transaction or technical issues, please contact support).
+            </p>
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                Tell us about the biggest one
+                What is the biggest business or commercial pain point you face today?
               </label>
               <textarea
-                rows={3}
+                rows={4}
                 value={biggestPainPoint}
                 onChange={(e) => setBiggestPainPoint(e.target.value)}
-                placeholder="e.g. Settlements reach us a day late, so our finance team reconciles by hand every morning."
+                placeholder="e.g. Delayed settlements tie up our working capital, high MDR fees affect our margins, or manual finance reconciliation takes our team hours every week."
                 className={inputCls}
               />
+              <p className="text-[11px] text-slate-400 mt-2">
+                Think about cash flow &amp; settlement cycles, pricing &amp; margins, finance/reconciliation effort, vendor payouts, onboarding/KYC overhead, or customer experience.
+              </p>
             </div>
           </section>
 
