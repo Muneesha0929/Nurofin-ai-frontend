@@ -123,6 +123,8 @@ export function MyDayView({
   const [timingEnd, setTimingEnd] = useState('11:00');
   const [timingDbAvailability, setTimingDbAvailability] = useState<UserAvailabilityResponse | null>(null);
   const [isSavingTiming, setIsSavingTiming] = useState(false);
+  const [isPriorityDragOver, setIsPriorityDragOver] = useState(false);
+  const priorityDragDepthRef = React.useRef(0);
   const [isMounted, setIsMounted] = useState(false);
   const [taskLinksMap, setTaskLinksMap] = useState<Record<string, TaskLinkInfo>>({});
 
@@ -512,7 +514,7 @@ export function MyDayView({
       scheduled_start_time: newStart,
       scheduled_end_time: newEnd,
     };
-    onTaskPatched?.(Number(targetTask.id), patchPayload);
+    onTaskPatched?.(Number(targetTask.id), { ...patchPayload, pushed_to_next_day: false } as Partial<WCTask>);
     setTimingTask(null);
     setIsSavingTiming(true);
     try {
@@ -630,6 +632,68 @@ export function MyDayView({
   const dayName = new Date().toLocaleDateString('en-US', { weekday: 'long' });
   const formattedDate = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 
+  const handlePriorityDragEnter = (e: React.DragEvent) => {
+    if (
+      !e.dataTransfer.types.includes('application/cos-priority-task') &&
+      !e.dataTransfer.types.includes('application/json')
+    ) {
+      return;
+    }
+    e.preventDefault();
+    priorityDragDepthRef.current += 1;
+    setIsPriorityDragOver(true);
+  };
+
+  const handlePriorityDragOver = (e: React.DragEvent) => {
+    if (
+      !e.dataTransfer.types.includes('application/cos-priority-task') &&
+      !e.dataTransfer.types.includes('application/json')
+    ) {
+      return;
+    }
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const handlePriorityDragLeave = () => {
+    priorityDragDepthRef.current = Math.max(0, priorityDragDepthRef.current - 1);
+    if (priorityDragDepthRef.current === 0) {
+      setIsPriorityDragOver(false);
+    }
+  };
+
+  const handlePriorityDrop = async (e: React.DragEvent) => {
+    const raw =
+      e.dataTransfer.getData('application/cos-priority-task') ||
+      e.dataTransfer.getData('application/json');
+    priorityDragDepthRef.current = 0;
+    setIsPriorityDragOver(false);
+    if (!raw) return;
+    e.preventDefault();
+    try {
+      const parsed = JSON.parse(raw);
+      const droppedId = Number(parsed?.taskId ?? parsed?.id);
+      if (!droppedId || Number.isNaN(droppedId)) return;
+      let target: WCTask | undefined = [...(allTasks || []), ...(tasks || [])].find(
+        t => Number(t.id) === droppedId
+      ) as WCTask | undefined;
+      if (!target && droppedId > 0) {
+        target = await workcenterService.getTask(droppedId).catch(() => undefined);
+      }
+      if (!target) return;
+      const freeSlots = getFreeSlotsToday(target.id, now);
+      const firstFree = freeSlots[0];
+      const curStart = target.scheduled_start_time ? String(target.scheduled_start_time).slice(0, 5) : '';
+      const curEnd = target.scheduled_end_time ? String(target.scheduled_end_time).slice(0, 5) : '';
+      setTimingDate(now);
+      setTimingStart(curStart || firstFree?.start || '10:00');
+      setTimingEnd(curEnd || firstFree?.end || '11:00');
+      setTimingTask(target);
+    } catch {
+      /* ignore */
+    }
+  };
+
   return (
     <div className="flex flex-col gap-5 normal-case">
       {deadlineDialog}
@@ -670,7 +734,22 @@ export function MyDayView({
       </div>
 
       {/* UNIFIED MY DAY AGENDA (All Meetings & Tasks together chronologically from 9:00 AM — rendered once) */}
-      <div className="space-y-2.5">
+      <div
+        onDragEnter={handlePriorityDragEnter}
+        onDragOver={handlePriorityDragOver}
+        onDragLeave={handlePriorityDragLeave}
+        onDrop={handlePriorityDrop}
+        className={cn(
+          'space-y-2.5 rounded-2xl transition-all',
+          isPriorityDragOver && 'ring-2 ring-accent-blue ring-dashed bg-accent-blue/5 p-2'
+        )}
+      >
+        {isPriorityDragOver && (
+          <div className="px-3 py-2 rounded-xl border border-dashed border-accent-blue bg-accent-blue/10 text-accent-blue text-xs font-bold flex items-center justify-center gap-2 normal-case">
+            <Clock size={14} />
+            Drop priority task here to choose its timing in My Day
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-text-secondary uppercase tracking-wider px-1">
           <div className="inline-flex items-center gap-1 bg-background-secondary p-1 rounded-xl border border-border-subtle normal-case">
             <button

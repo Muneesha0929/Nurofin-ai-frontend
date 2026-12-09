@@ -23,6 +23,7 @@ import {
   Flag,
   MessageSquare,
   Bell,
+  GripVertical,
 } from 'lucide-react';
 import { useStore } from '@/lib/store';
 import { cn } from '@/utils/cn';
@@ -69,7 +70,9 @@ export default function DashboardPage() {
   const [expandedPriorityDetail, setExpandedPriorityDetail] = useState<any | null>(null);
   const [priorityScope, setPriorityScope] = useState<'mine' | 'team' | 'objectives'>('mine');
   const [priorityFilter, setPriorityFilter] = useState<'all' | 'pinned' | 'scheduled' | 'unscheduled' | 'stale3d'>('all');
-  const [priorityWeekOffset, setPriorityWeekOffset] = useState<number>(0);
+  const [priorityWeekOffset, setPriorityWeekOffset] = useState<number | 'all'>('all');
+  const [selectedPriorityPerson, setSelectedPriorityPerson] = useState<string>('all');
+  const [showAllObjTasksForPerson, setShowAllObjTasksForPerson] = useState<Record<number, boolean>>({});
   const [expandedSubObjTasks, setExpandedSubObjTasks] = useState<Record<number, boolean>>({});
   const [overviewUnschedWarnKeys, setOverviewUnschedWarnKeys] = useState<string[]>([]);
   const [localOverviewWarned, setLocalOverviewWarned] = useState<Record<string, boolean>>({});
@@ -148,11 +151,11 @@ export default function DashboardPage() {
   }, []);
 
   const loadTasks = useCallback(() => {
-    workcenterService.getTasks({ page_size: 500 })
+    workcenterService.getTasks({ page_size: 1000 })
       .then((allRes) => {
         const list = allRes?.tasks || [];
-        if (me && (allRes?.total || list.length) > 500) {
-          return workcenterService.getTasks({ assignee_id: Number(me), page_size: 500 }).then((myRes) => {
+        if (me && (allRes?.total || list.length) > 1000) {
+          return workcenterService.getTasks({ assignee_id: Number(me), page_size: 1000 }).then((myRes) => {
             const merged = new Map<number, WCTask>();
             for (const t of list) merged.set(Number(t.id), t);
             for (const t of (myRes?.tasks || [])) if (!merged.has(Number(t.id))) merged.set(Number(t.id), t);
@@ -617,17 +620,42 @@ export default function DashboardPage() {
     [taskByIdMap, now]
   );
 
-  // Priorities (ONLY CEO-assigned P1, P2, P3 on objectives, sub-objectives, or tasks; never auto-generated)
+  // Priorities (ONLY CEO-assigned P1, P2, P3; objectives collapse to Main Objectives like PROD 3, PROD 4)
   const prioritiesList = useMemo(() => {
     const PRIO_RANK: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
     const showAllTeam = (isDirector || canPinForCeo) && priorityScope === 'team';
 
-    // Index overview objectives & tasks so we can enrich drawer/dropdown details
-    const objNodeById = new Map<number, { node: any; deptName: string }>();
-    const walkOv = (node: any, deptName: string) => {
+    // Index overview objectives & tasks so sub-objectives always roll up to their Main Objective
+    const objNodeById = new Map<number, { node: any; deptName: string; rootId: number }>();
+    const rootObjIdByTaskId = new Map<number, number>();
+    const participantsByRootId = new Map<number, Map<string, string>>();
+    const addParticipant = (rootId: number, uid?: any, uname?: string | null) => {
+      const idStr = uid != null && String(uid) !== '' ? String(uid) : null;
+      const cleanName = (uname || '').trim();
+      if (!idStr && (!cleanName || cleanName === 'Unassigned')) return;
+      const pKey = idStr ? `id:${idStr}` : `name:${cleanName.toLowerCase()}`;
+      const m = participantsByRootId.get(rootId) || new Map<string, string>();
+      if (!m.has(pKey)) m.set(pKey, cleanName || 'Teammate');
+      participantsByRootId.set(rootId, m);
+    };
+    const walkTaskParticipants = (tList: any[], rootId: number) => {
+      for (const t of tList || []) {
+        if (!t || !t.id) continue;
+        const tid = Number(t.id);
+        if (!rootObjIdByTaskId.has(tid)) rootObjIdByTaskId.set(tid, rootId);
+        const liveT = taskByIdMap.get(tid);
+        addParticipant(rootId, liveT?.assigned_to_id ?? t.assignee?.id, liveT?.assigned_to_name ?? t.assignee?.name);
+        if (Array.isArray(t.subtasks)) walkTaskParticipants(t.subtasks, rootId);
+      }
+    };
+    const walkOv = (node: any, deptName: string, rootId?: number) => {
       if (!node || !node.id) return;
-      objNodeById.set(Number(node.id), { node, deptName });
-      if (Array.isArray(node.children)) node.children.forEach((c: any) => walkOv(c, deptName));
+      const nid = Number(node.id);
+      const rId = rootId ?? nid;
+      objNodeById.set(nid, { node, deptName, rootId: rId });
+      addParticipant(rId, node.owner?.id, node.owner?.name);
+      walkTaskParticipants(node.tasks || [], rId);
+      if (Array.isArray(node.children)) node.children.forEach((c: any) => walkOv(c, deptName, rId));
     };
     for (const dept of overview?.departments || []) {
       for (const obj of dept.objectives_tree || []) walkOv(obj, dept.name);
@@ -642,8 +670,12 @@ export default function DashboardPage() {
       code?: string;
       title: string;
       departmentName: string;
+      ownerId: string | null;
       ownerName: string;
+      ownerKey: string;
+      participants: Array<{ key: string; name: string }>;
       date: string | null;
+      completedDate: string | null;
       status: string;
       updatesCount: number;
       objectiveTitle?: string;
@@ -654,97 +686,194 @@ export default function DashboardPage() {
       schedules: Array<{ user: string; date: string; start?: string | null; end?: string | null }>;
     }> = [];
     const seenKeys = new Set<string>();
+    const promotedRootPrio = new Map<number, 'P1' | 'P2' | 'P3'>();
+
+    const recordBestRootPrio = (rootId: number, prio?: string | null) => {
+      const p = String(prio || '').trim().toUpperCase();
+      if (!PRIO_RANK[p]) return;
+      const cur = promotedRootPrio.get(rootId);
+      if (!cur || PRIO_RANK[p] < PRIO_RANK[cur]) promotedRootPrio.set(rootId, p as 'P1' | 'P2' | 'P3');
+    };
+
+    const objHasUserWork = (rootId: number, uid: string): boolean => {
+      const pMap = participantsByRootId.get(rootId);
+      if (pMap && pMap.has(`id:${uid}`)) return true;
+      return false;
+    };
+
+    const pushMainObjective = (
+      mainId: number,
+      prio: 'P1' | 'P2' | 'P3',
+      fallbackPi?: PriorityItem
+    ) => {
+      const key = `obj-${mainId}`;
+      if (seenKeys.has(key)) return;
+      const ov = objNodeById.get(mainId);
+      const node = ov?.node;
+      if (!node && !fallbackPi) return;
+
+      const resolvedOwnerId = node?.owner?.id != null
+        ? String(node.owner.id)
+        : (fallbackPi?.owner?.id != null ? String(fallbackPi.owner.id) : null);
+      const resolvedOwnerName = node?.owner?.name || fallbackPi?.owner?.name || 'Unassigned';
+      const ownerKey = resolvedOwnerId ? `id:${resolvedOwnerId}` : `name:${resolvedOwnerName.toLowerCase()}`;
+
+      if (!showAllTeam && isDirector) {
+        const ownedByMe = resolvedOwnerId === me;
+        const hasMyWork = objHasUserWork(mainId, me);
+        if (!ownedByMe && !hasMyWork) return;
+      }
+
+      seenKeys.add(key);
+      const schedInfo = resolveScheduleInfo('objective', mainId, node);
+      const rawCode = node?.full_code || node?.code || fallbackPi?.full_code;
+      const oDone = schedInfo.isCompleted || node?.status === 'done' || fallbackPi?.status === 'done' || Number(node?.progress || 0) >= 100;
+      const oDoneDt = oDone && (node?.updated_at || fallbackPi?.updated_at)
+        ? String(node?.updated_at || fallbackPi?.updated_at).slice(0, 10)
+        : null;
+      const pMap = participantsByRootId.get(mainId);
+      const participants: Array<{ key: string; name: string }> = pMap
+        ? Array.from(pMap.entries()).map(([k, n]) => ({ key: k, name: n }))
+        : [{ key: ownerKey, name: resolvedOwnerName }];
+      if (ownerKey && !participants.some(p => p.key === ownerKey)) {
+        participants.unshift({ key: ownerKey, name: resolvedOwnerName });
+      }
+
+      items.push({
+        key,
+        pLabel: prio,
+        rank: PRIO_RANK[prio],
+        kind: 'objective',
+        id: mainId,
+        code: rawCode ? formatDeptTaskCode(rawCode) : undefined,
+        title: stripTaskCodePrefix(node?.title || fallbackPi?.title || '', rawCode),
+        departmentName: ov?.deptName || fallbackPi?.department?.name || 'General',
+        ownerId: resolvedOwnerId,
+        ownerName: resolvedOwnerName,
+        ownerKey,
+        participants,
+        date: (node?.deadline || fallbackPi?.deadline) ? String(node?.deadline || fallbackPi?.deadline).slice(0, 10) : null,
+        completedDate: oDoneDt,
+        status: node?.status || fallbackPi?.status || 'not_started',
+        updatesCount: Number(node?.update_count ?? (node?.updates?.length || 0)),
+        objectiveNode: node,
+        rawItem: fallbackPi,
+        isCompleted: oDone,
+        schedules: schedInfo.schedules,
+      });
+    };
+
+    // Pass 1: Collect Main Objective priorities (rolling sub-objectives up to their Main Objective)
+    for (const pi of ceoPriorities || []) {
+      if (!PRIO_RANK[pi.priority]) continue;
+      const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
+      if (isTask) continue;
+      const objId = Number(pi.objective_id);
+      const ov = objNodeById.get(objId);
+      const rootId = ov?.rootId ?? (pi.parent_id ? Number(pi.parent_id) : objId);
+      recordBestRootPrio(rootId, pi.priority);
+      const rootNode = objNodeById.get(rootId)?.node;
+      const rootOwnP = String(rootNode?.priority || '').trim().toUpperCase();
+      const chosenPrio = (PRIO_RANK[rootOwnP] ? rootOwnP : (promotedRootPrio.get(rootId) || pi.priority)) as 'P1' | 'P2' | 'P3';
+      pushMainObjective(rootId, chosenPrio, rootId === objId ? pi : undefined);
+    }
+
+    if (showAllTeam) {
+      objNodeById.forEach(({ node, rootId }, objId) => {
+        const rawP = String(node.priority || '').trim().toUpperCase();
+        if (!PRIO_RANK[rawP]) return;
+        recordBestRootPrio(rootId, rawP);
+        const rootNode = objNodeById.get(rootId)?.node;
+        const rootOwnP = String(rootNode?.priority || '').trim().toUpperCase();
+        const chosenPrio = (PRIO_RANK[rootOwnP] ? rootOwnP : (promotedRootPrio.get(rootId) || rawP)) as 'P1' | 'P2' | 'P3';
+        pushMainObjective(rootId, chosenPrio);
+      });
+    }
+
+    // Also include tasks from /priorities/mine (or allFlattenedTasks in CEO Team view) ONLY if not already nested under a prioritized Main Objective
+    const mainObjIdsShown = new Set(items.filter(i => i.kind === 'objective').map(i => i.id));
 
     for (const pi of ceoPriorities || []) {
       if (!PRIO_RANK[pi.priority]) continue;
       const isTask = pi.kind === 'task' || (pi.task_id != null && pi.task_id > 0);
-      const itemId = isTask ? Number(pi.task_id) : Number(pi.objective_id);
-      const key = isTask ? `task-${itemId}` : `obj-${itemId}`;
+      if (!isTask) continue;
+      const itemId = Number(pi.task_id);
+      const linkedRootId = rootObjIdByTaskId.get(itemId);
+      if (linkedRootId && mainObjIdsShown.has(linkedRootId)) continue;
+
+      const key = `task-${itemId}`;
       if (seenKeys.has(key)) continue;
 
-      const ov = !isTask ? objNodeById.get(itemId) : undefined;
-      const wcTask = isTask ? taskByIdMap.get(itemId) : undefined;
-      const schedInfo = resolveScheduleInfo(isTask ? 'task' : 'objective', itemId, ov?.node, wcTask);
+      const wcTask = taskByIdMap.get(itemId);
+      const schedInfo = resolveScheduleInfo('task', itemId, undefined, wcTask);
 
-      // Show user's own priorities by default (CEO can toggle "All Priorities" to see everyone's)
       if (isDirector && !showAllTeam) {
-        const ownedByMe = pi.owner?.id != null && String(pi.owner.id) === me;
-        const hasMyTask = isTask
-          ? Boolean(wcTask && String(wcTask.assigned_to_id) === me)
-          : Boolean(
-              ov?.node && (
-                (ov.node.tasks || []).some((t: any) => !t.done && String(t.assignee?.id) === me) ||
-                (ov.node.children || []).some((c: any) =>
-                  c.status !== 'done' && (
-                    String(c.owner?.id) === me || (c.tasks || []).some((t: any) => !t.done && String(t.assignee?.id) === me)
-                  )
-                )
-              )
-            );
-        if (!ownedByMe && !hasMyTask) continue;
+        const ownedByMe = (pi.owner?.id != null && String(pi.owner.id) === me) || Boolean(wcTask && String(wcTask.assigned_to_id) === me);
+        if (!ownedByMe) continue;
       }
 
       seenKeys.add(key);
-      const code = pi.full_code || ov?.node?.full_code || (isTask ? taskLinksMap[String(itemId)]?.full_code : undefined);
+      const code = pi.full_code || taskLinksMap[String(itemId)]?.full_code;
+      const resolvedOwnerId = pi.owner?.id != null
+        ? String(pi.owner.id)
+        : (wcTask?.assigned_to_id != null ? String(wcTask.assigned_to_id) : null);
+      const resolvedOwnerName = pi.owner?.name || wcTask?.assigned_to_name || 'Unassigned';
+      const ownerKey = resolvedOwnerId ? `id:${resolvedOwnerId}` : `name:${resolvedOwnerName.toLowerCase()}`;
+      const fallbackSchedules = schedInfo.schedules.length > 0
+        ? schedInfo.schedules
+        : ((pi as any).scheduled_date
+            ? [{
+                user: resolvedOwnerName,
+                date: String((pi as any).scheduled_date).slice(0, 10),
+                start: (pi as any).scheduled_start_time || null,
+                end: (pi as any).scheduled_end_time || null,
+              }]
+            : []);
+      const resolvedDone = schedInfo.isCompleted || pi.status === 'done' || pi.status === 'completed';
+      const rawCompletedDt = wcTask?.actual_completion_date || (pi as any).actual_completion_date || (resolvedDone ? ((pi as any).updated_at || null) : null);
       items.push({
         key,
         pLabel: pi.priority,
         rank: PRIO_RANK[pi.priority],
-        kind: isTask ? 'task' : 'objective',
+        kind: 'task',
         id: itemId,
         code: code ? formatDeptTaskCode(code) : undefined,
         title: stripTaskCodePrefix(pi.title, code),
-        departmentName: pi.department?.name || ov?.deptName || 'General',
-        ownerName: pi.owner?.name || 'Unassigned',
-        date: pi.deadline ? String(pi.deadline).slice(0, 10) : null,
+        departmentName: pi.department?.name || 'General',
+        ownerId: resolvedOwnerId,
+        ownerName: resolvedOwnerName,
+        ownerKey,
+        participants: [{ key: ownerKey, name: resolvedOwnerName }],
+        date: pi.deadline ? String(pi.deadline).slice(0, 10) : ((pi as any).scheduled_date ? String((pi as any).scheduled_date).slice(0, 10) : null),
+        completedDate: rawCompletedDt ? String(rawCompletedDt).slice(0, 10) : null,
         status: pi.status,
-        updatesCount: isTask ? (wcTask?.comments_count ?? 0) : (ov?.node?.update_count ?? (ov?.node?.updates?.length || 0)),
+        updatesCount: wcTask?.comments_count ?? 0,
         objectiveTitle: pi.parent_title ? `Under ${pi.parent_code ? `${formatDeptTaskCode(pi.parent_code)} ` : ''}${pi.parent_title}` : undefined,
         task: wcTask,
-        objectiveNode: ov?.node,
         rawItem: pi,
-        isCompleted: schedInfo.isCompleted || pi.status === 'done' || pi.status === 'completed',
-        schedules: schedInfo.schedules,
+        isCompleted: resolvedDone,
+        schedules: fallbackSchedules,
       });
     }
 
-    // In CEO "All Priorities" view, keep completed P1/P2/P3 objectives & tasks visible as "Already Completed" instead of vanishing
     if (showAllTeam) {
-      objNodeById.forEach(({ node, deptName }, objId) => {
-        const rawP = String(node.priority || '').trim().toUpperCase();
-        if (!PRIO_RANK[rawP]) return;
-        const key = `obj-${objId}`;
-        if (seenKeys.has(key)) return;
-        seenKeys.add(key);
-        const schedInfo = resolveScheduleInfo('objective', objId, node);
-        items.push({
-          key,
-          pLabel: rawP as 'P1' | 'P2' | 'P3',
-          rank: PRIO_RANK[rawP],
-          kind: 'objective',
-          id: objId,
-          code: (node.full_code || node.code) ? formatDeptTaskCode(node.full_code || node.code) : undefined,
-          title: stripTaskCodePrefix(node.title, node.full_code || node.code),
-          departmentName: deptName || 'General',
-          ownerName: node.owner?.name || 'Unassigned',
-          date: node.deadline ? String(node.deadline).slice(0, 10) : null,
-          status: node.status || 'done',
-          updatesCount: Number(node.update_count ?? (node.updates?.length || 0)),
-          objectiveNode: node,
-          isCompleted: schedInfo.isCompleted || node.status === 'done' || Number(node.progress || 0) >= 100,
-          schedules: schedInfo.schedules,
-        });
-      });
-
       for (const wcTask of allFlattenedTasks) {
         const rawP = String((wcTask as any).ceo_priority || '').trim().toUpperCase();
         if (!PRIO_RANK[rawP]) continue;
         const tid = Number(wcTask.id);
+        const linkedRootId = rootObjIdByTaskId.get(tid);
+        if (linkedRootId && mainObjIdsShown.has(linkedRootId)) continue;
         const key = `task-${tid}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
         const schedInfo = resolveScheduleInfo('task', tid, undefined, wcTask);
         const link = taskLinksMap[String(tid)];
+        const tOwnerId = wcTask.assigned_to_id != null ? String(wcTask.assigned_to_id) : null;
+        const tOwnerName = wcTask.assigned_to_name || 'Unassigned';
+        const ownerKey = tOwnerId ? `id:${tOwnerId}` : `name:${tOwnerName.toLowerCase()}`;
+        const tDoneDt = wcTask.actual_completion_date
+          ? String(wcTask.actual_completion_date).slice(0, 10)
+          : (schedInfo.isCompleted && (wcTask as any).updated_at ? String((wcTask as any).updated_at).slice(0, 10) : null);
         items.push({
           key,
           pLabel: rawP as 'P1' | 'P2' | 'P3',
@@ -754,8 +883,12 @@ export default function DashboardPage() {
           code: link?.full_code ? formatDeptTaskCode(link.full_code) : undefined,
           title: stripTaskCodePrefix(wcTask.title, link?.full_code),
           departmentName: link?.department?.name || wcTask.project_name || 'Task Center',
-          ownerName: wcTask.assigned_to_name || 'Unassigned',
+          ownerId: tOwnerId,
+          ownerName: tOwnerName,
+          ownerKey,
+          participants: [{ key: ownerKey, name: tOwnerName }],
           date: wcTask.deadline ? String(wcTask.deadline).slice(0, 10) : (wcTask.scheduled_date ? String(wcTask.scheduled_date).slice(0, 10) : null),
+          completedDate: tDoneDt,
           status: wcTask.status || 'completed',
           updatesCount: wcTask.comments_count ?? 0,
           objectiveTitle: link?.title ? `Under ${link.full_code ? `${formatDeptTaskCode(link.full_code)} ` : ''}${link.title}` : undefined,
@@ -778,9 +911,9 @@ export default function DashboardPage() {
     return !qLower
       ? items
       : items.filter(it =>
-          `${it.pLabel} ${it.code || ''} ${it.title} ${it.departmentName} ${it.ownerName} ${it.objectiveTitle || ''} ${it.date || ''} ${it.schedules.map(s => s.user).join(' ')}`.toLowerCase().includes(qLower)
+          `${it.pLabel} ${it.code || ''} ${it.title} ${it.departmentName} ${it.ownerName} ${it.participants.map(p => p.name).join(' ')} ${it.objectiveTitle || ''} ${it.date || ''} ${it.schedules.map(s => s.user).join(' ')}`.toLowerCase().includes(qLower)
         );
-  }, [ceoPriorities, overview, allFlattenedTasks, taskByIdMap, taskLinksMap, resolveScheduleInfo, isDirector, priorityScope, me, qLower]);
+  }, [ceoPriorities, overview, allFlattenedTasks, taskByIdMap, taskLinksMap, resolveScheduleInfo, isDirector, canPinForCeo, priorityScope, me, qLower]);
 
   // All company objectives & sub-objectives across every department (for CEO/Director inspection & priority editing)
   const allCompanyObjectives = useMemo(() => {
@@ -792,7 +925,9 @@ export default function DashboardPage() {
       code: string;
       title: string;
       priority: 'P1' | 'P2' | 'P3' | null;
+      ownerId: string | null;
       ownerName: string;
+      ownerKey: string;
       deadline: string | null;
       status: string;
       progress: number;
@@ -805,6 +940,8 @@ export default function DashboardPage() {
       if (!node || !node.id) return;
       const rawPrio = String(node.priority || '').trim().toUpperCase();
       const prio = rawPrio === 'P1' || rawPrio === 'P2' || rawPrio === 'P3' ? (rawPrio as 'P1' | 'P2' | 'P3') : null;
+      const oId = node.owner?.id != null ? String(node.owner.id) : null;
+      const oName = node.owner?.name || 'Unassigned';
       out.push({
         id: Number(node.id),
         departmentId: deptId,
@@ -812,7 +949,9 @@ export default function DashboardPage() {
         code: node.full_code || node.code || '',
         title: node.title || '',
         priority: prio,
-        ownerName: node.owner?.name || 'Unassigned',
+        ownerId: oId,
+        ownerName: oName,
+        ownerKey: oId ? `id:${oId}` : `name:${oName.toLowerCase()}`,
         deadline: node.deadline ? String(node.deadline).slice(0, 10) : null,
         status: node.status || 'not_started',
         progress: Number(node.progress || 0),
@@ -979,19 +1118,6 @@ export default function DashboardPage() {
     if (item.kind === 'task') {
       if (item.task) setPanel({ kind: 'task', task: item.task });
       else workcenterService.getTask(item.id).then(t => setPanel({ kind: 'task', task: t })).catch(() => {});
-      return;
-    }
-    if (inspectMode === 'drawer' && !(item.pLabel === 'P1' && (pinnedKeys.includes(item.key) || ceoPinnedKeys.includes(item.key)))) {
-      const pinnedTaskIds = pinnedKeys
-        .filter(k => k.startsWith('task-'))
-        .map(k => Number(k.replace('task-', '')))
-        .filter(Boolean);
-      setPanel({
-        kind: 'objective',
-        id: item.id,
-        priorityOnly: true,
-        ...(priorityFilter === 'pinned' ? { pinnedTaskIds } : {}),
-      });
       return;
     }
     if (expandedPriorityKey === item.key) {
@@ -1164,7 +1290,10 @@ export default function DashboardPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setPriorityScope('mine')}
+                        onClick={() => {
+                          setPriorityScope('mine');
+                          setSelectedPriorityPerson('all');
+                        }}
                         className={cn('px-2 py-0.5 rounded-md font-semibold cursor-pointer', priorityScope === 'mine' ? 'bg-accent-blue text-white' : 'text-text-secondary')}
                       >
                         My Priorities
@@ -1201,11 +1330,47 @@ export default function DashboardPage() {
                       </button>
                     ))}
                     <div className="inline-flex items-center rounded-lg border border-border-subtle bg-background-secondary text-[11px] ml-1">
-                      <button type="button" onClick={() => setPriorityWeekOffset(w => w - 1)} className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer">← Prev</button>
-                      <button type="button" onClick={() => setPriorityWeekOffset(0)} className="px-2 py-0.5 font-semibold text-text-primary cursor-pointer">
-                        {priorityWeekOffset === 0 ? 'This Week' : priorityWeekOffset < 0 ? `${Math.abs(priorityWeekOffset)}w ago` : `+${priorityWeekOffset}w`}
+                      <button
+                        type="button"
+                        onClick={() => setPriorityWeekOffset(w => (w === 'all' ? -1 : w - 1))}
+                        className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer"
+                      >
+                        ← Prev
                       </button>
-                      <button type="button" onClick={() => setPriorityWeekOffset(w => w + 1)} className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer">Next →</button>
+                      <button
+                        type="button"
+                        onClick={() => setPriorityWeekOffset(0)}
+                        className={cn(
+                          'px-2 py-0.5 font-semibold cursor-pointer',
+                          priorityWeekOffset === 0 ? 'text-accent-blue' : 'text-text-primary'
+                        )}
+                      >
+                        {priorityWeekOffset === 'all'
+                          ? 'This Week'
+                          : priorityWeekOffset === 0
+                            ? 'This Week'
+                            : priorityWeekOffset < 0
+                              ? `${Math.abs(priorityWeekOffset)}w ago`
+                              : `+${priorityWeekOffset}w`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPriorityWeekOffset(w => (w === 'all' ? 1 : w + 1))}
+                        className="px-2 py-0.5 hover:text-text-primary text-text-secondary cursor-pointer"
+                      >
+                        Next →
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPriorityWeekOffset(w => (w === 'all' ? 0 : 'all'))}
+                        className={cn(
+                          'px-2 py-0.5 border-l border-border-subtle font-semibold cursor-pointer rounded-r-lg',
+                          priorityWeekOffset === 'all' ? 'bg-accent-blue text-white' : 'text-text-secondary hover:text-text-primary'
+                        )}
+                        title="Show priorities across all weeks (including completed and future weeks)"
+                      >
+                        All
+                      </button>
                     </div>
                     {isDirector && (
                       <div className="relative ml-1">
@@ -1260,12 +1425,87 @@ export default function DashboardPage() {
                 </div>
               </div>
 
+              {(isDirector || canPinForCeo) && priorityScope !== 'mine' && (() => {
+                const byPerson = new Map<string, { key: string; name: string; total: number }>();
+                if (priorityScope === 'objectives') {
+                  for (const it of allCompanyObjectives) {
+                    const prev = byPerson.get(it.ownerKey);
+                    if (prev) prev.total += 1;
+                    else byPerson.set(it.ownerKey, { key: it.ownerKey, name: it.ownerName || 'Unassigned', total: 1 });
+                  }
+                } else {
+                  for (const it of prioritiesList) {
+                    const itemPeople = new Map<string, string>();
+                    itemPeople.set(it.ownerKey, it.ownerName || 'Unassigned');
+                    for (const p of it.participants || []) {
+                      if (!itemPeople.has(p.key)) itemPeople.set(p.key, p.name);
+                    }
+                    itemPeople.forEach((pName, pKey) => {
+                      const prev = byPerson.get(pKey);
+                      if (prev) prev.total += 1;
+                      else byPerson.set(pKey, { key: pKey, name: pName, total: 1 });
+                    });
+                  }
+                }
+                const sourceCount = priorityScope === 'objectives' ? allCompanyObjectives.length : prioritiesList.length;
+                const peopleChips = Array.from(byPerson.values()).sort((a, b) => {
+                  if (a.name === 'Unassigned') return 1;
+                  if (b.name === 'Unassigned') return -1;
+                  return a.name.localeCompare(b.name);
+                });
+                if (peopleChips.length === 0) return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-text-secondary mr-0.5">
+                      Person:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPriorityPerson('all')}
+                      className={cn(
+                        'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors',
+                        selectedPriorityPerson === 'all'
+                          ? 'bg-accent-blue text-white border-accent-blue'
+                          : 'bg-background-primary text-text-secondary border-border-subtle hover:text-text-primary'
+                      )}
+                    >
+                      All People ({sourceCount})
+                    </button>
+                    {peopleChips.map(p => {
+                      const active = selectedPriorityPerson === p.key;
+                      return (
+                        <button
+                          key={p.key}
+                          type="button"
+                          onClick={() => setSelectedPriorityPerson(active ? 'all' : p.key)}
+                          className={cn(
+                            'px-2.5 py-0.5 rounded-full text-[11px] font-semibold border cursor-pointer transition-colors',
+                            active
+                              ? 'bg-accent-blue text-white border-accent-blue'
+                              : 'bg-background-primary text-text-secondary border-border-subtle hover:text-text-primary'
+                          )}
+                          title={active ? `Showing ${p.name}'s priorities only (click to show all)` : `Show only ${p.name}'s priorities`}
+                        >
+                          {p.name} ({p.total})
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {priorityScope === 'objectives' && isDirector ? (
-                allCompanyObjectives.length === 0 ? (
-                  <div className="text-xs text-text-secondary py-2">No objectives found for this quarter.</div>
-                ) : (
+                (() => {
+                  const visibleObjectives = selectedPriorityPerson === 'all'
+                    ? allCompanyObjectives
+                    : allCompanyObjectives.filter(o => o.ownerKey === selectedPriorityPerson);
+                  return visibleObjectives.length === 0 ? (
+                    <div className="text-xs text-text-secondary py-2">
+                      {selectedPriorityPerson !== 'all' ? 'No objectives assigned to this teammate.' : 'No objectives found for this quarter.'}
+                    </div>
+                  ) : (
                   <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1">
-                    {allCompanyObjectives.map(obj => {
+                    {visibleObjectives.map(obj => {
                       const schedInfo = resolveScheduleInfo('objective', obj.id, obj.node);
                       const isDoneObj = schedInfo.isCompleted || obj.status === 'done' || obj.progress >= 100;
                       const firstSched = schedInfo.schedules[0];
@@ -1284,20 +1524,33 @@ export default function DashboardPage() {
                             />
                           )}
                           {obj.code && <CodeChip code={obj.code} size="xs" />}
-                          <button
-                            type="button"
-                            onClick={() => setPanel({ kind: 'objective', id: obj.id })}
-                            className="min-w-0 flex-1 text-left cursor-pointer"
-                            title="Open objective details in department space drawer"
-                          >
-                            <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">
-                              {obj.title}
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => setPanel({ kind: 'objective', id: obj.id })}
+                              className="w-full text-left cursor-pointer"
+                              title="Open objective details in department space drawer"
+                            >
+                              <div className="text-[13px] font-bold text-text-primary hover:text-accent-blue truncate">
+                                {obj.title}
+                              </div>
+                            </button>
+                            <div className="text-[11px] text-text-secondary truncate flex items-center gap-1">
+                              <span>{obj.departmentName} ·</span>
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setSelectedPriorityPerson(prev => (prev === obj.ownerKey ? 'all' : obj.ownerKey));
+                                }}
+                                className="hover:text-accent-blue hover:underline font-medium cursor-pointer"
+                                title={`Filter to ${obj.ownerName}`}
+                              >
+                                {obj.ownerName}
+                              </button>
+                              <span>· {Math.round(obj.progress)}%{obj.updatesCount > 0 ? ` · ${obj.updatesCount} updates` : ''}</span>
                             </div>
-                            <div className="text-[11px] text-text-secondary truncate">
-                              {obj.departmentName} · {obj.ownerName} · {Math.round(obj.progress)}%
-                              {obj.updatesCount > 0 ? ` · ${obj.updatesCount} updates` : ''}
-                            </div>
-                          </button>
+                          </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0 text-[11px]">
                           {isDoneObj ? (
@@ -1339,7 +1592,8 @@ export default function DashboardPage() {
                       );
                     })}
                   </div>
-                )
+                  );
+                })()
               ) : prioritiesList.length === 0 ? (
                 <div className="text-xs text-text-secondary py-2">
                   {priorityScope === 'team' ? 'No active priorities across the team yet.' : 'There is no priority for you today.'}
@@ -1358,16 +1612,29 @@ export default function DashboardPage() {
                     };
                     const nowD = new Date();
                     const day = nowD.getDay();
-                    const diffToMon = (day === 0 ? -6 : 1 - day) + priorityWeekOffset * 7;
+                    const offsetNum = priorityWeekOffset === 'all' ? 0 : priorityWeekOffset;
+                    const diffToMon = (day === 0 ? -6 : 1 - day) + offsetNum * 7;
                     const weekStart = new Date(nowD);
                     weekStart.setDate(nowD.getDate() + diffToMon);
                     weekStart.setHours(0, 0, 0, 0);
                     const weekEnd = new Date(weekStart);
                     weekEnd.setDate(weekStart.getDate() + 6);
                     weekEnd.setHours(23, 59, 59, 999);
+                    const inSelectedWeek = (dateStr?: string | null) => {
+                      if (!dateStr) return false;
+                      const d = new Date(String(dateStr).slice(0, 10) + 'T00:00:00');
+                      return !isNaN(d.getTime()) && d >= weekStart && d <= weekEnd;
+                    };
 
                     const filtered = prioritiesList
                       .filter(item => {
+                        if (
+                          selectedPriorityPerson !== 'all' &&
+                          item.ownerKey !== selectedPriorityPerson &&
+                          !(item.participants || []).some(p => p.key === selectedPriorityPerson)
+                        ) {
+                          return false;
+                        }
                         const itemPinned = pinnedKeys.includes(item.key) || ceoPinnedKeys.includes(item.key) || Boolean((item.rawItem as any)?.is_pinned);
                         if (priorityFilter === 'pinned' && !itemPinned) return false;
                         if (priorityFilter === 'scheduled' && item.schedules.length === 0) return false;
@@ -1379,12 +1646,20 @@ export default function DashboardPage() {
                           const isStale = hasNoFollowupAtAll || isOldFollowup || (getCreatedMs(item) > 0 && getCreatedMs(item) < threeDaysAgo && fuMs === 0);
                           if (!isStale || item.isCompleted) return false;
                         }
-                        if (item.date) {
-                          const d = new Date(item.date + 'T00:00:00');
-                          if (!isNaN(d.getTime()) && (d < weekStart || d > weekEnd)) return false;
-                        } else if (priorityWeekOffset !== 0) {
-                          // Tasks without a deadline stay in "This Week" until scheduled
-                          return false;
+                        if (priorityWeekOffset !== 'all') {
+                          const anySchedInWeek = item.schedules.some(s => inSelectedWeek(s.date));
+                          const completedInWeek = Boolean(item.isCompleted && inSelectedWeek(item.completedDate));
+                          const deadlineInWeek = inSelectedWeek(item.date);
+                          const isOpenOverdueInThisWeek = Boolean(
+                            priorityWeekOffset === 0 &&
+                            !item.isCompleted &&
+                            item.date &&
+                            new Date(item.date + 'T00:00:00') < weekStart
+                          );
+                          const undatedInThisWeek = !item.date && item.schedules.length === 0 && !item.completedDate && priorityWeekOffset === 0;
+                          if (!deadlineInWeek && !anySchedInWeek && !completedInWeek && !isOpenOverdueInThisWeek && !undatedInThisWeek) {
+                            return false;
+                          }
                         }
                         return true;
                       })
@@ -1399,20 +1674,8 @@ export default function DashboardPage() {
                         return 0;
                       });
 
-                    // Group sub-objectives under their main objective when both are in the list
-                    const objIdSet = new Set(filtered.filter(i => i.kind === 'objective').map(i => i.id));
-                    const childrenByParent = new Map<number, typeof filtered>();
-                    const topLevel: typeof filtered = [];
-                    for (const it of filtered) {
-                      const pid = (it.rawItem as any)?.parent_id ?? it.objectiveNode?.parent_id ?? null;
-                      if (it.kind === 'objective' && pid && objIdSet.has(Number(pid)) && !pinnedKeys.includes(it.key)) {
-                        const arr = childrenByParent.get(Number(pid)) || [];
-                        arr.push(it);
-                        childrenByParent.set(Number(pid), arr);
-                      } else {
-                        topLevel.push(it);
-                      }
-                    }
+                    // Main Objectives only (no separate sub-objective rows; clicking a Main Objective expands all tasks underneath)
+                    const topLevel: typeof filtered = filtered;
 
                     const hodDeptIdSet = new Set(
                       (overview?.departments || [])
@@ -1433,7 +1696,9 @@ export default function DashboardPage() {
                       const isPinned = pinnedKeys.includes(item.key) || ceoPinnedKeys.includes(item.key);
                       const isPinnedForCeo = ceoPinnedKeys.includes(item.key);
                       const isP1PinnedObj = item.kind === 'objective' && item.pLabel === 'P1' && isPinned;
-                      const isExpanded = (inspectMode === 'dropdown' || isP1PinnedObj) && expandedPriorityKey === item.key;
+                      const isExpanded = item.kind === 'objective'
+                        ? expandedPriorityKey === item.key
+                        : (inspectMode === 'dropdown' || isP1PinnedObj) && expandedPriorityKey === item.key;
                       const pCls = item.pLabel === 'P1'
                         ? 'bg-accent-red/15 text-accent-red border-accent-red/30'
                         : item.pLabel === 'P2'
@@ -1454,19 +1719,13 @@ export default function DashboardPage() {
                       const crMs = getCreatedMs(item);
                       const isStale3d = !item.isCompleted && ((fuMs === 0 && item.updatesCount === 0) || (fuMs > 0 && fuMs < threeDaysAgo) || (fuMs === 0 && crMs > 0 && crMs < threeDaysAgo));
 
-                      const subs = item.kind === 'objective' ? (childrenByParent.get(item.id) || []) : [];
-                      const childNodes: any[] = item.kind === 'objective' ? (item.objectiveNode?.children || []) : [];
-                      const distinctSubOwners = new Set(subs.map(s => s.ownerName).filter(o => o && o !== 'Unassigned'));
-                      const allBranchOwners = new Set([item.ownerName, ...subs.map(s => s.ownerName)].filter(o => o && o !== 'Unassigned'));
-                      const autoShowSubs = isP1PinnedObj || distinctSubOwners.size >= 2 || allBranchOwners.size >= 2;
-                      const subsVisible = autoShowSubs || Boolean(expandedObjParents[item.id]);
-
                       const itemOwnerId = item.kind === 'task'
                         ? String(item.task?.assigned_to_id || item.rawItem?.owner?.id || '')
                         : String(item.objectiveNode?.owner?.id || item.rawItem?.owner?.id || '');
                       const itemDeptId = item.rawItem?.department?.id ?? (item.kind === 'objective' ? objDeptIdMap.get(item.id) ?? null : taskLinksMap[String(item.id)]?.department?.id ?? null);
                       const canEditItemPrio = isCeo || (itemOwnerId !== '' && itemOwnerId === me) || (itemDeptId != null && hodDeptIdSet.has(Number(itemDeptId)));
                       const itemWarned = localOverviewWarned[item.key] ?? Boolean((item.task as any)?.ceo_warned || (item.rawItem as any)?.ceo_warned || item.objectiveNode?.ceo_warned);
+                      const canDragTask = item.kind === 'task' && !item.isCompleted;
 
                       const makeFallbackPriorityTarget = (): PriorityItem => item.rawItem || ({
                         kind: item.kind,
@@ -1484,9 +1743,28 @@ export default function DashboardPage() {
                       } as any);
 
                       return (
-                        <div key={item.key} className={cn('rounded-xl border border-border-subtle bg-background-primary', isPinned && 'border-accent-blue/50 bg-accent-blue/[0.03]', isSub && 'ml-6 border-l-2 border-l-accent-blue/40')}>
+                        <div
+                          key={item.key}
+                          draggable={canDragTask}
+                          onDragStart={canDragTask ? (e => {
+                            e.dataTransfer.setData('application/cos-priority-task', JSON.stringify({ taskId: item.id, title: item.title }));
+                            e.dataTransfer.setData('application/json', JSON.stringify({ id: item.id, taskId: item.id, title: item.title }));
+                            e.dataTransfer.effectAllowed = 'move';
+                          }) : undefined}
+                          className={cn(
+                            'rounded-xl border border-border-subtle bg-background-primary',
+                            isPinned && 'border-accent-blue/50 bg-accent-blue/[0.03]',
+                            isSub && 'ml-6 border-l-2 border-l-accent-blue/40',
+                            canDragTask && 'cursor-grab active:cursor-grabbing'
+                          )}
+                        >
                           <div className="w-full px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-surface-hover rounded-xl transition-colors">
                             <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {canDragTask && (
+                                <span className="text-text-secondary/60 hover:text-accent-blue shrink-0" title="Drag down to My Day to choose a time slot">
+                                  <GripVertical size={13} />
+                                </span>
+                              )}
                               {isCeo && !item.isCompleted && (
                                 <input
                                   type="checkbox"
@@ -1551,8 +1829,7 @@ export default function DashboardPage() {
                                 <CheckCircle2 size={15} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                               ) : null}
 
-                              <button
-                                type="button"
+                              <div
                                 onClick={() => handleOpenPriority(item)}
                                 className="min-w-0 flex-1 text-left cursor-pointer"
                               >
@@ -1565,11 +1842,27 @@ export default function DashboardPage() {
                                   <span className="truncate">{item.title}</span>
                                 </div>
                                 <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-text-secondary">
-                                  <span className="truncate">
-                                    {item.departmentName}
-                                    {item.objectiveTitle ? ` · ${item.objectiveTitle}` : ''}
-                                    {` · ${item.ownerName}`}
-                                    {item.updatesCount > 0 ? ` · ${item.updatesCount} updates` : ''}
+                                  <span className="truncate inline-flex items-center gap-1 flex-wrap">
+                                    <span>
+                                      {item.departmentName}
+                                      {item.objectiveTitle ? ` · ${item.objectiveTitle}` : ''} ·
+                                    </span>
+                                    {(isDirector || canPinForCeo) && priorityScope !== 'mine' ? (
+                                      <button
+                                        type="button"
+                                        onClick={e => {
+                                          e.stopPropagation();
+                                          setSelectedPriorityPerson(prev => (prev === item.ownerKey ? 'all' : item.ownerKey));
+                                        }}
+                                        className="hover:text-accent-blue hover:underline font-medium cursor-pointer"
+                                        title={`Filter to ${item.ownerName}'s priorities`}
+                                      >
+                                        {item.ownerName}
+                                      </button>
+                                    ) : (
+                                      <span>{item.ownerName}</span>
+                                    )}
+                                    {item.updatesCount > 0 && <span>· {item.updatesCount} updates</span>}
                                   </span>
                                   {item.task?.project_name && (
                                     <span className="px-1.5 py-0.2 rounded bg-accent-blue/10 text-accent-blue font-semibold text-[10px]">#{item.task.project_name}</span>
@@ -1590,7 +1883,7 @@ export default function DashboardPage() {
                                     <span className="px-1.5 py-0.2 rounded bg-accent-red text-white font-bold text-[10px]">CEO Warned</span>
                                   )}
                                 </div>
-                              </button>
+                              </div>
                             </div>
                             <div className="shrink-0 flex flex-wrap items-center justify-end gap-1.5">
                               {isCeo && !item.isCompleted && (
@@ -1798,19 +2091,6 @@ export default function DashboardPage() {
                                 </button>
                               )}
 
-                              {subs.length > 0 && !autoShowSubs && (
-                                <button
-                                  type="button"
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    setExpandedObjParents(prev => ({ ...prev, [item.id]: !prev[item.id] }));
-                                  }}
-                                  className="px-2 py-0.5 rounded-lg bg-background-secondary border border-border-subtle text-[10.5px] font-semibold text-accent-blue cursor-pointer"
-                                >
-                                  {subsVisible ? `Hide ${subs.length} sub` : `+${subs.length} sub`}
-                                </button>
-                              )}
-
                               {isDirector && (
                                 <button
                                   type="button"
@@ -1840,17 +2120,11 @@ export default function DashboardPage() {
                             </div>
                           </div>
 
-                          {subsVisible && subs.length > 0 && (
-                            <div className="px-3 pb-2.5 space-y-1.5">
-                              {subs.map(sub => renderRow(sub, true))}
-                            </div>
-                          )}
-
                           {isExpanded && (
-                            <div className="px-4 py-3 border-t border-border-subtle bg-background-secondary/60 space-y-2 text-xs">
-                              <div className="flex items-center justify-between">
+                            <div className="px-4 py-3 border-t border-border-subtle bg-background-secondary/60 space-y-2.5 text-xs">
+                              <div className="flex items-center justify-between gap-2">
                                 <span className="font-bold text-text-secondary uppercase text-[10.5px]">
-                                  {item.kind === 'objective' ? 'Objectives & Updates' : 'Task Follow-ups'}
+                                  {item.kind === 'objective' ? `All Tasks Under ${item.code || 'Objective'} (Drag any task to My Day to schedule)` : 'Task Follow-ups'}
                                 </span>
                                 <button
                                   type="button"
@@ -1862,147 +2136,260 @@ export default function DashboardPage() {
                               </div>
 
                               {item.kind === 'objective' && (() => {
-                                const subObjs: any[] = expandedPriorityDetail?.children || item.objectiveNode?.children || [];
-                                const directTasks: any[] = expandedPriorityDetail?.tasks || item.objectiveNode?.tasks || [];
-                                const showFullPinnedTree = isCeo || isP1PinnedObj || priorityFilter === 'pinned' || canPinForCeo || priorityScope === 'team' || inspectMode === 'dropdown';
-                                const visibleDirectTasks = showFullPinnedTree
-                                  ? directTasks
-                                  : directTasks.filter((tk: any) => Boolean(tk.ceo_priority) || Boolean(tk.is_pinned) || pinnedKeys.includes(`task-${tk.id}`) || ceoPinnedKeys.includes(`task-${tk.id}`));
-                                const getSubTasksFromTree = (sub: any): any[] => {
-                                  const rawList: any[] =
-                                    sub?.tasks ||
-                                    (item.objectiveNode?.children || []).find((c: any) => Number(c.id) === Number(sub?.id))?.tasks ||
-                                    [];
-                                  if (showFullPinnedTree) return rawList;
-                                  return rawList.filter((tk: any) => Boolean(tk.ceo_priority) || Boolean(tk.is_pinned) || pinnedKeys.includes(`task-${tk.id}`) || ceoPinnedKeys.includes(`task-${tk.id}`));
+                                const rootDetail = expandedPriorityDetail || item.objectiveNode;
+                                const flatTasks: Array<{ tk: any; subCode?: string; subTitle?: string; depth: number }> = [];
+                                const seenTaskIds = new Set<number>();
+                                const PRIO_ORDER: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+
+                                const collectTasks = (tList: any[], subCode?: string, subTitle?: string, depth = 0) => {
+                                  for (const rawTk of tList || []) {
+                                    if (!rawTk || !rawTk.id) continue;
+                                    const tid = Number(rawTk.id);
+                                    if (!seenTaskIds.has(tid)) {
+                                      seenTaskIds.add(tid);
+                                      const live = taskByIdMap.get(tid);
+                                      const mergedTk = live
+                                        ? {
+                                            ...rawTk,
+                                            ceo_priority: rawTk.ceo_priority ?? (live as any).ceo_priority ?? null,
+                                            status: live.status || rawTk.status,
+                                            done: isTaskDone(live.status) || Boolean(rawTk.done),
+                                            scheduled_date: live.scheduled_date ?? rawTk.scheduled_date ?? null,
+                                            scheduled_start_time: live.scheduled_start_time ?? rawTk.scheduled_start_time ?? null,
+                                            scheduled_end_time: live.scheduled_end_time ?? rawTk.scheduled_end_time ?? null,
+                                            actual_completion_date: live.actual_completion_date ?? rawTk.actual_completion_date ?? null,
+                                            assignee: rawTk.assignee || (live.assigned_to_id ? { id: Number(live.assigned_to_id), name: live.assigned_to_name } : null),
+                                          }
+                                        : rawTk;
+                                      flatTasks.push({ tk: mergedTk, subCode, subTitle, depth });
+                                    }
+                                    if (Array.isArray(rawTk.subtasks) && rawTk.subtasks.length > 0) {
+                                      collectTasks(rawTk.subtasks, subCode, subTitle, depth + 1);
+                                    }
+                                  }
                                 };
+
+                                collectTasks(rootDetail?.tasks || [], undefined, undefined, 0);
+                                const walkSubTree = (nodes: any[]) => {
+                                  for (const sub of nodes || []) {
+                                    const sc = sub.full_code || sub.code;
+                                    collectTasks(sub.tasks || [], sc ? formatDeptTaskCode(sc) : undefined, sub.title, 0);
+                                    if (Array.isArray(sub.children) && sub.children.length > 0) walkSubTree(sub.children);
+                                  }
+                                };
+                                walkSubTree(rootDetail?.children || []);
+
+                                // Also ensure fallback tree tasks from overview node are included while expanded detail loads
+                                if (!expandedPriorityDetail && item.objectiveNode) {
+                                  collectTasks(item.objectiveNode.tasks || [], undefined, undefined, 0);
+                                  walkSubTree(item.objectiveNode.children || []);
+                                }
+
+                                flatTasks.sort((a, b) => {
+                                  const ad = isTaskDone(a.tk.status) || Boolean(a.tk.done);
+                                  const bd = isTaskDone(b.tk.status) || Boolean(b.tk.done);
+                                  if (ad !== bd) return ad ? 1 : -1;
+                                  const aKey = `task-${Number(a.tk.id)}`;
+                                  const bKey = `task-${Number(b.tk.id)}`;
+                                  const aPin = (pinnedKeys.includes(aKey) || ceoPinnedKeys.includes(aKey) || Boolean(a.tk.is_pinned)) ? 0 : 1;
+                                  const bPin = (pinnedKeys.includes(bKey) || ceoPinnedKeys.includes(bKey) || Boolean(b.tk.is_pinned)) ? 0 : 1;
+                                  if (aPin !== bPin) return aPin - bPin;
+                                  const ap = PRIO_ORDER[String(a.tk.ceo_priority || '').toUpperCase()] ?? 9;
+                                  const bp = PRIO_ORDER[String(b.tk.ceo_priority || '').toUpperCase()] ?? 9;
+                                  if (ap !== bp) return ap - bp;
+                                  return Number(a.tk.id) - Number(b.tk.id);
+                                });
+
+                                const filterByPersonActive = selectedPriorityPerson !== 'all' && !showAllObjTasksForPerson[item.id];
+                                const displayedFlatTasks = filterByPersonActive
+                                  ? flatTasks.filter(({ tk }) => {
+                                      const oid = tk.assignee?.id ?? tk.assigned_to_id ?? null;
+                                      const oname = tk.assignee?.name || 'Unassigned';
+                                      const ok = oid != null ? `id:${String(oid)}` : `name:${oname.toLowerCase()}`;
+                                      return ok === selectedPriorityPerson;
+                                    })
+                                  : flatTasks;
+
                                 const patchDetailPriority = (targetKind: 'objective' | 'task', targetId: number, newPrio: 'P1' | 'P2' | 'P3' | null) => {
                                   applyLocalPriorityPatch(targetKind, targetId, newPrio);
                                   departmentTargetsService.getObjective(item.id).then(setExpandedPriorityDetail).catch(() => {});
                                 };
-                                const renderInlineTaskRow = (tk: any, depth = 0): React.ReactNode => {
-                                  const tkDone = isTaskDone(tk.status) || Boolean(tk.done);
-                                  const tkOwnerId = String(tk.assignee?.id ?? tk.assigned_to_id ?? '');
-                                  const tkCanPrio = isCeo || (tkOwnerId !== '' && tkOwnerId === me) || (itemDeptId != null && hodDeptIdSet.has(Number(itemDeptId)));
-                                  const subList: any[] = Array.isArray(tk.subtasks) ? tk.subtasks : [];
-                                  return (
-                                    <React.Fragment key={tk.id}>
-                                      <div className={cn('flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-background-primary border border-border-subtle', depth > 0 && 'ml-5')}>
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <PriorityPicker
-                                            taskId={Number(tk.id)}
-                                            value={tk.ceo_priority ?? null}
-                                            canEdit={tkCanPrio}
-                                            onChanged={(p) => patchDetailPriority('task', Number(tk.id), p)}
-                                          />
-                                          {tkOwnerId !== '' && tkOwnerId === me ? (
-                                            <button
-                                              type="button"
-                                              onClick={async () => {
-                                                if (tkDone) await workcenterService.updateStatus(Number(tk.id), 'in_progress').catch(() => {});
-                                                else handleTaskComplete(Number(tk.id));
-                                                refreshAll();
-                                              }}
-                                              className={cn('shrink-0 cursor-pointer', tkDone ? 'text-emerald-600' : 'text-text-secondary hover:text-emerald-500')}
-                                              title={tkDone ? 'Reopen task' : 'Mark complete'}
-                                            >
-                                              {tkDone ? <CheckCircle2 size={14} /> : <Circle size={14} />}
-                                            </button>
-                                          ) : tkDone ? (
-                                            <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                                          ) : null}
-                                          <button
-                                            type="button"
-                                            onClick={() => workcenterService.getTask(Number(tk.id)).then(t => setPanel({ kind: 'task', task: t })).catch(() => {})}
-                                            className={cn('text-left font-semibold truncate hover:text-accent-blue cursor-pointer flex items-center gap-1.5 min-w-0', tkDone && 'line-through text-text-secondary')}
-                                          >
-                                            {tk.full_code && (
-                                              <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
-                                                {formatDeptTaskCode(tk.full_code)}
-                                              </span>
-                                            )}
-                                            <span className="truncate">{stripTaskCodePrefix(tk.title, tk.full_code)}</span>
-                                          </button>
-                                        </div>
-                                        <span className="text-[11px] text-text-secondary shrink-0">
-                                          {tk.assignee?.name ? `${tk.assignee.name.split(' ')[0]} · ` : ''}{tk.deadline ? formatISTDate(tk.deadline) : '—'}
-                                        </span>
-                                      </div>
-                                      {subList.map((stk: any) => renderInlineTaskRow(stk, depth + 1))}
-                                    </React.Fragment>
-                                  );
-                                };
 
                                 return (
-                                  <div className="space-y-2">
-                                    {subObjs.length > 0 && (
-                                      <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase text-text-secondary">
-                                          Sub-objectives ({subObjs.length}) — click to view tasks
-                                        </div>
-                                        {subObjs.map((sub: any) => {
-                                          const subDone = sub.status === 'done' || Number(sub.progress || 0) >= 100;
-                                          const isSubOpen = Boolean(expandedSubObjTasks[Number(sub.id)]);
-                                          const subTasks = getSubTasksFromTree(sub);
-                                          const subOwnerId = String(sub.owner?.id || '');
-                                          const subCanPrio = isCeo || (subOwnerId !== '' && subOwnerId === me) || (itemDeptId != null && hodDeptIdSet.has(Number(itemDeptId)));
-                                          return (
-                                            <div key={sub.id} className="rounded-lg border border-border-subtle bg-background-primary">
-                                              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-surface-hover">
-                                                <div className="flex items-center gap-2 min-w-0 flex-1">
-                                                  <PriorityPicker
-                                                    objectiveId={Number(sub.id)}
-                                                    value={sub.priority ?? null}
-                                                    canEdit={subCanPrio}
-                                                    onChanged={(p) => patchDetailPriority('objective', Number(sub.id), p)}
-                                                  />
-                                                  {subOwnerId !== '' && subOwnerId === me ? (
-                                                    <button
-                                                      type="button"
-                                                      onClick={async () => {
-                                                        await departmentTargetsService.updateObjective(Number(sub.id), { status: subDone ? 'in_progress' : 'done', progress: subDone ? 0 : 100 }).catch(() => {});
-                                                        refreshAll();
-                                                      }}
-                                                      className={cn('shrink-0 cursor-pointer', subDone ? 'text-emerald-600' : 'text-text-secondary hover:text-emerald-500')}
-                                                      title={subDone ? 'Reopen sub-objective' : 'Mark complete'}
-                                                    >
-                                                      {subDone ? <CheckCircle2 size={14} /> : <Circle size={14} />}
-                                                    </button>
-                                                  ) : subDone ? (
-                                                    <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
-                                                  ) : null}
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => setExpandedSubObjTasks(prev => ({ ...prev, [Number(sub.id)]: !prev[Number(sub.id)] }))}
-                                                    className="flex items-center gap-1 min-w-0 flex-1 text-left font-semibold text-text-primary hover:text-accent-blue cursor-pointer"
-                                                  >
-                                                    {isSubOpen ? <ChevronDown size={13} className="shrink-0 text-accent-blue" /> : <ChevronRight size={13} className="shrink-0 text-text-secondary" />}
-                                                    <span className={cn('truncate', subDone && 'line-through text-text-secondary')}>{sub.full_code || sub.code} {sub.title}</span>
-                                                  </button>
-                                                </div>
-                                                <span className="text-[11px] text-text-secondary shrink-0">
-                                                  {sub.owner?.name ? `${sub.owner.name.split(' ')[0]} · ` : ''}{subTasks.length} tasks · {sub.deadline ? formatISTDate(sub.deadline) : '—'}
-                                                </span>
-                                              </div>
-                                              {isSubOpen && (
-                                                <div className="px-2.5 pb-2 pt-1 space-y-1 border-t border-border-subtle/60 bg-background-secondary/40">
-                                                  {subTasks.length > 0 ? subTasks.map(renderInlineTaskRow) : (
-                                                    <div className="text-[11px] text-text-secondary italic px-1 py-1">No matching tasks under this sub-objective.</div>
-                                                  )}
-                                                </div>
-                                              )}
-                                            </div>
-                                          );
-                                        })}
+                                  <div className="space-y-1.5">
+                                    {filterByPersonActive && flatTasks.length > displayedFlatTasks.length && (
+                                      <div className="flex items-center justify-between text-[11px] text-text-secondary bg-background-primary/70 border border-border-subtle rounded-lg px-2.5 py-1">
+                                        <span>Showing {displayedFlatTasks.length} of {flatTasks.length} tasks for selected teammate</span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowAllObjTasksForPerson(prev => ({ ...prev, [item.id]: true }))}
+                                          className="text-accent-blue font-semibold hover:underline cursor-pointer"
+                                        >
+                                          Show all ({flatTasks.length})
+                                        </button>
                                       </div>
                                     )}
-                                    {visibleDirectTasks.length > 0 && (
-                                      <div className="space-y-1">
-                                        <div className="text-[10px] font-bold uppercase text-text-secondary">
-                                          Tasks ({visibleDirectTasks.length})
-                                        </div>
-                                        {visibleDirectTasks.map(renderInlineTaskRow)}
+                                    {selectedPriorityPerson !== 'all' && showAllObjTasksForPerson[item.id] && (
+                                      <div className="flex items-center justify-end text-[11px]">
+                                        <button
+                                          type="button"
+                                          onClick={() => setShowAllObjTasksForPerson(prev => ({ ...prev, [item.id]: false }))}
+                                          className="text-accent-blue font-semibold hover:underline cursor-pointer"
+                                        >
+                                          Filter to selected teammate
+                                        </button>
                                       </div>
+                                    )}
+                                    {displayedFlatTasks.length === 0 ? (
+                                      <div className="text-[11px] text-text-secondary italic px-2 py-2 bg-background-primary rounded-lg border border-border-subtle">
+                                        {expandedPriorityDetail ? 'No tasks under this main objective yet.' : 'Loading tasks under this objective…'}
+                                      </div>
+                                    ) : (
+                                      displayedFlatTasks.map(({ tk, subCode, subTitle, depth }) => {
+                                        const tkId = Number(tk.id);
+                                        const tkKey = `task-${tkId}`;
+                                        const tkDone = isTaskDone(tk.status) || Boolean(tk.done);
+                                        const tkOwnerId = String(tk.assignee?.id ?? tk.assigned_to_id ?? '');
+                                        const tkCanPrio = isCeo || (tkOwnerId !== '' && tkOwnerId === me) || (itemDeptId != null && hodDeptIdSet.has(Number(itemDeptId)));
+                                        const tkPinned = pinnedKeys.includes(tkKey) || ceoPinnedKeys.includes(tkKey) || Boolean(tk.is_pinned);
+                                        const tkPinnedCeo = ceoPinnedKeys.includes(tkKey);
+                                        const schedDate = tk.scheduled_date ? String(tk.scheduled_date).slice(0, 10) : null;
+                                        const schedStart = tk.scheduled_start_time ? String(tk.scheduled_start_time).slice(0, 5) : null;
+                                        const schedEnd = tk.scheduled_end_time ? String(tk.scheduled_end_time).slice(0, 5) : null;
+                                        const hasFixedSlot = Boolean(schedStart);
+                                        const canDragInline = !tkDone;
+                                        return (
+                                          <div
+                                            key={tkId}
+                                            draggable={canDragInline}
+                                            onDragStart={canDragInline ? (e => {
+                                              e.dataTransfer.setData('application/cos-priority-task', JSON.stringify({ taskId: tkId, title: tk.title }));
+                                              e.dataTransfer.setData('application/json', JSON.stringify({ id: tkId, taskId: tkId, title: tk.title }));
+                                              e.dataTransfer.effectAllowed = 'move';
+                                            }) : undefined}
+                                            className={cn(
+                                              'flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-background-primary border border-border-subtle transition-colors',
+                                              depth > 0 && 'ml-5',
+                                              tkPinned && 'border-accent-blue/40 bg-accent-blue/[0.03]',
+                                              Boolean(tk.ceo_priority) && !tkDone && 'ring-1 ring-accent-red/20',
+                                              canDragInline && 'cursor-grab active:cursor-grabbing hover:border-accent-blue/40'
+                                            )}
+                                          >
+                                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                                              {canDragInline && (
+                                                <span className="text-text-secondary/60 hover:text-accent-blue shrink-0" title="Drag down to My Day to pick time slot">
+                                                  <GripVertical size={12} />
+                                                </span>
+                                              )}
+                                              <PriorityPicker
+                                                taskId={tkId}
+                                                value={tk.ceo_priority ?? null}
+                                                canEdit={tkCanPrio}
+                                                onChanged={(p) => patchDetailPriority('task', tkId, p)}
+                                              />
+                                              {tkOwnerId !== '' && tkOwnerId === me ? (
+                                                <button
+                                                  type="button"
+                                                  onClick={async () => {
+                                                    if (tkDone) await workcenterService.updateStatus(tkId, 'in_progress').catch(() => {});
+                                                    else handleTaskComplete(tkId);
+                                                    refreshAll();
+                                                  }}
+                                                  className={cn('shrink-0 cursor-pointer', tkDone ? 'text-emerald-600' : 'text-text-secondary hover:text-emerald-500')}
+                                                  title={tkDone ? 'Reopen task' : 'Mark complete'}
+                                                >
+                                                  {tkDone ? <CheckCircle2 size={14} /> : <Circle size={14} />}
+                                                </button>
+                                              ) : tkDone ? (
+                                                <CheckCircle2 size={13} className="text-emerald-600 shrink-0" />
+                                              ) : null}
+                                              <div className="min-w-0 flex-1">
+                                                <button
+                                                  type="button"
+                                                  onClick={() => workcenterService.getTask(tkId).then(t => setPanel({ kind: 'task', task: t })).catch(() => {})}
+                                                  className={cn('text-left font-semibold hover:text-accent-blue cursor-pointer flex items-center gap-1.5 flex-wrap min-w-0', tkDone && 'line-through text-text-secondary')}
+                                                >
+                                                  {tk.full_code && (
+                                                    <span className="font-mono text-[10px] font-extrabold px-1.5 py-0.2 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 shrink-0">
+                                                      {formatDeptTaskCode(tk.full_code)}
+                                                    </span>
+                                                  )}
+                                                  <span className="truncate">{stripTaskCodePrefix(tk.title, tk.full_code)}</span>
+                                                </button>
+                                                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-text-secondary mt-0.5">
+                                                  <span>{tk.assignee?.name || 'Unassigned'}</span>
+                                                  {subTitle && (
+                                                    <span className="px-1.5 py-0.2 rounded bg-background-secondary border border-border-subtle text-[10px] truncate max-w-[200px]" title={subTitle}>
+                                                      {subCode ? `${subCode} · ` : ''}{subTitle}
+                                                    </span>
+                                                  )}
+                                                  {tk.project_name && (
+                                                    <span className="px-1.5 py-0.2 rounded bg-accent-blue/10 text-accent-blue font-semibold text-[10px]">#{tk.project_name}</span>
+                                                  )}
+                                                </div>
+                                              </div>
+                                            </div>
+
+                                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                                              {hasFixedSlot ? (
+                                                <span className="px-2 py-0.5 rounded-md bg-accent-blue/10 text-accent-blue text-[10.5px] font-semibold">
+                                                  Sched {schedDate ? formatISTDate(schedDate) : ''} {schedStart}{schedEnd ? `–${schedEnd}` : ''}
+                                                </span>
+                                              ) : schedDate ? (
+                                                <span className="px-2 py-0.5 rounded-md bg-background-secondary border border-border-subtle text-text-secondary text-[10.5px] font-medium">
+                                                  {formatISTDate(schedDate)} · Flexible
+                                                </span>
+                                              ) : tk.deadline ? (
+                                                <span className="text-[10.5px] text-text-secondary">
+                                                  Due {formatISTDate(String(tk.deadline).slice(0, 10))}
+                                                </span>
+                                              ) : (
+                                                <span className="text-[10.5px] text-text-secondary italic">Not scheduled</span>
+                                              )}
+
+                                              <button
+                                                type="button"
+                                                onClick={async e => {
+                                                  e.stopPropagation();
+                                                  const nextPinned = !tkPinned;
+                                                  setPinnedKeys(prev => nextPinned ? [tkKey, ...prev.filter(k => k !== tkKey)] : prev.filter(k => k !== tkKey));
+                                                  await prioritiesService.setPin(tkKey, nextPinned, false).catch(() => {});
+                                                }}
+                                                className={cn(
+                                                  'px-2 py-0.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer transition-colors',
+                                                  tkPinned
+                                                    ? 'bg-accent-blue text-white border-accent-blue'
+                                                    : 'bg-background-secondary hover:bg-accent-blue/10 border-border-subtle text-text-secondary hover:text-accent-blue'
+                                                )}
+                                                title={tkPinned ? 'Unpin task' : 'Pin task'}
+                                              >
+                                                {tkPinned ? 'Pinned' : 'Pin'}
+                                              </button>
+
+                                              {!isDirector && canPinForCeo && (
+                                                <button
+                                                  type="button"
+                                                  onClick={async e => {
+                                                    e.stopPropagation();
+                                                    const nextCeoPinned = !tkPinnedCeo;
+                                                    setCeoPinnedKeys(prev => nextCeoPinned ? [tkKey, ...prev.filter(k => k !== tkKey)] : prev.filter(k => k !== tkKey));
+                                                    await prioritiesService.setPin(tkKey, nextCeoPinned, true).catch(() => {});
+                                                  }}
+                                                  className={cn(
+                                                    'px-2 py-0.5 rounded-lg border text-[10.5px] font-semibold cursor-pointer transition-colors',
+                                                    tkPinnedCeo
+                                                      ? 'bg-purple-600 text-white border-purple-600'
+                                                      : 'bg-background-secondary hover:bg-purple-500/10 border-border-subtle text-text-secondary hover:text-purple-600'
+                                                  )}
+                                                  title={tkPinnedCeo ? 'Remove CEO pin' : 'Pin for CEO'}
+                                                >
+                                                  {tkPinnedCeo ? 'CEO Pinned' : 'Pin CEO'}
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        );
+                                      })
                                     )}
                                   </div>
                                 );
