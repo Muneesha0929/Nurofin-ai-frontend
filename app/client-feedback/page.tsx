@@ -408,8 +408,7 @@ export default function ClientFeedbackAdminPage() {
                     <th className="px-3 py-2.5 border border-slate-700 font-semibold">Email</th>
                     <th className="px-3 py-2.5 border border-slate-700 font-semibold">Phone / WhatsApp</th>
                     <th className="px-3 py-2.5 border border-slate-700 font-semibold">How Long With Us</th>
-                    <th className="px-3 py-2.5 border border-slate-700 font-semibold">Pain Points</th>
-                    <th className="px-3 py-2.5 border border-slate-700 font-semibold">Biggest Pain Point</th>
+                    <th className="px-3 py-2.5 border border-slate-700 font-semibold">Business Pain Point</th>
                     <th className="px-3 py-2.5 border border-slate-700 font-semibold">Overall Rating</th>
                     {AREA_RATING_ITEMS.map((area) => (
                       <th key={area.key} className="px-3 py-2.5 border border-slate-700 font-semibold">
@@ -474,11 +473,8 @@ export default function ClientFeedbackAdminPage() {
                           <td className="px-3 py-2 border border-border-subtle text-text-secondary">
                             {s.tenure || '—'}
                           </td>
-                          <td className="px-3 py-2 border border-border-subtle max-w-[260px] truncate text-text-secondary">
-                            {s.pain_points.length ? s.pain_points.join(', ') : '—'}
-                          </td>
-                          <td className="px-3 py-2 border border-border-subtle max-w-[260px] truncate text-text-secondary">
-                            {s.biggest_pain_point || '—'}
+                          <td className="px-3 py-2 border border-border-subtle max-w-[300px] truncate text-text-primary">
+                            {s.biggest_pain_point || (s.pain_points.length ? s.pain_points.join(', ') : '—')}
                           </td>
                           <td className="px-3 py-2 border border-border-subtle font-bold text-amber-600 dark:text-amber-400">
                             {s.overall_rating} / 5
@@ -796,14 +792,22 @@ export default function ClientFeedbackAdminPage() {
 
                 {/* 2 */}
                 <div className="rounded-xl border border-border-subtle bg-background-primary p-4 space-y-2">
-                  <p className="font-bold text-text-primary">2. Pain Points</p>
-                  <p className="text-text-secondary">
-                    {sub.pain_points.length > 0 ? sub.pain_points.join(', ') : 'None selected'}
-                  </p>
-                  {sub.biggest_pain_point && (
-                    <p className="text-text-primary bg-background-secondary p-2.5 rounded-lg border border-border-subtle">
-                      <span className="text-text-secondary font-semibold">Biggest: </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-text-primary">2. Business Pain Points</p>
+                    <span className="text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-accent-blue/10 text-accent-blue border border-accent-blue/20">
+                      Business Perspective
+                    </span>
+                  </div>
+                  {sub.biggest_pain_point ? (
+                    <p className="text-text-primary bg-background-secondary p-3 rounded-lg border border-border-subtle leading-relaxed">
                       {sub.biggest_pain_point}
+                    </p>
+                  ) : (
+                    <p className="text-text-secondary italic">No business pain point written</p>
+                  )}
+                  {sub.pain_points.length > 0 && (
+                    <p className="text-[11px] text-text-secondary">
+                      Legacy selected tags: {sub.pain_points.join(', ')}
                     </p>
                   )}
                 </div>
