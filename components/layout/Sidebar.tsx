@@ -27,6 +27,7 @@ import {
   TrendingUp,
   Lightbulb,
   ClipboardCheck,
+  Sparkles,
   X,
 } from 'lucide-react';
 import { useStore } from '@/lib/store';
@@ -48,6 +49,7 @@ export const getNavSections = (isAdmin: boolean, userProfile: any): NavSection[]
   {
     title: 'Nuro Core',
     items: [
+      { label: 'Overview 2.0', href: '/v2', icon: Sparkles },
       { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
       { label: 'Departments', href: '/departments', icon: Building2 },
       // Runway holds salaries and capital: shown to the CEO only (the API refuses everyone else too).

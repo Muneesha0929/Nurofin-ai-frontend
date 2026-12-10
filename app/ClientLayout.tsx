@@ -40,6 +40,7 @@ export default function ClientLayout({
   const isLoginPage = pathname === '/login';
   const isFeedbackPage = pathname === '/feedback' || pathname?.startsWith('/feedback/');
   const isPublicPage = isLoginPage || isFeedbackPage;
+  const isCos2Shell = pathname === '/v2' || pathname?.startsWith('/v2/');
   const [isMounted, setIsMounted] = useState(false);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
@@ -343,6 +344,14 @@ export default function ClientLayout({
             <p className="text-sm text-text-secondary">Authenticating...</p>
           </div>
         </div>
+      </QueryClientProvider>
+    );
+  }
+
+  if (isCos2Shell) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        {children}
       </QueryClientProvider>
     );
   }
